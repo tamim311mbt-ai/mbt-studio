@@ -25,6 +25,7 @@ import type { DualLogoAssets, DualLogoElements } from '../hooks/useLogoAsset';
 import { useMediaAsset } from '../hooks/useMediaAsset';
 import type {
   AlignChoice,
+  BackgroundJobStatus,
   BackgroundPrefs,
   CardDraft,
   FontChoice,
@@ -48,6 +49,8 @@ import { LogoSetupPanel } from './LogoSetupPanel';
 import { MobileDrawerBar, type MobileTabId } from './MobileDrawerBar';
 
 interface CardStudioProps {
+  isActive: boolean;
+  restoreModalSignal: number;
   draft: CardDraft;
   onChange: (next: CardDraft) => void;
   customAdorLoaded: boolean;
@@ -66,6 +69,7 @@ interface CardStudioProps {
   onRestoreOriginalLogo: (slot: LogoSlot) => void;
   onRegisterExport: (fn: (() => void | Promise<void>) | null) => void;
   onExportStateChange: (state: ExportControlState) => void;
+  onBackgroundJobChange?: (job: BackgroundJobStatus | null) => void;
 }
 
 const PREVIEW_SIZE = 1024;
@@ -79,6 +83,8 @@ const CARD_DRAWER_TITLES: Record<MobileTabId, string> = {
 };
 
 export function CardStudio({
+  isActive,
+  restoreModalSignal,
   draft,
   onChange,
   customAdorLoaded,
@@ -97,6 +103,7 @@ export function CardStudio({
   onRestoreOriginalLogo,
   onRegisterExport,
   onExportStateChange,
+  onBackgroundJobChange,
 }: CardStudioProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -104,9 +111,13 @@ export function CardStudio({
   const fontInputRef = useRef<HTMLInputElement | null>(null);
   const draftRef = useRef(draft);
   const logoPrefsRef = useRef(logoPrefs);
+  const isActiveRef = useRef(isActive);
+  const exportModalOpenRef = useRef(false);
+  const lastRestoreSignalRef = useRef(restoreModalSignal);
 
   const [isExporting, setIsExporting] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [cardDoneReady, setCardDoneReady] = useState(false);
   const [exportPhase, setExportPhase] = useState<ExportModalPhase>('exporting');
   const [exportProgress, setExportProgress] = useState(0);
   const [exportStatusLabel, setExportStatusLabel] = useState('কার্ড তৈরি হচ্ছে...');
@@ -121,9 +132,18 @@ export function CardStudio({
   const [mobileTab, setMobileTab] = useState<MobileTabId | null>(null);
 
   useEffect(() => {
+    isActiveRef.current = isActive;
+  }, [isActive]);
+
+  useEffect(() => {
+    exportModalOpenRef.current = exportModalOpen;
+  }, [exportModalOpen]);
+
+  useEffect(() => {
     if (resetToken === 0) return;
     setLastExportedCard(null);
     setExportModalOpen(false);
+    setCardDoneReady(false);
     setExportPhase('exporting');
     setExportProgress(0);
     setExportError(null);
@@ -203,7 +223,7 @@ export function CardStudio({
           logoPrefs: logoPrefsRef.current,
         }
       );
-      if (isVideo && active) {
+      if (isVideo && active && (isActive || isExporting)) {
         rafId = window.requestAnimationFrame(draw);
       }
     };
@@ -222,7 +242,7 @@ export function CardStudio({
       active = false;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [draft, customAdorLoaded, fontVersion, media.mediaElement, logoElements, logoPrefs]);
+  }, [draft, customAdorLoaded, fontVersion, media.mediaElement, logoElements, logoPrefs, isActive, isExporting]);
 
   const handleToggleHighlight = () => {
     const el = textareaRef.current;
@@ -353,6 +373,7 @@ export function CardStudio({
   const handleDownload = useCallback(async () => {
     if (isExporting) return;
     setIsExporting(true);
+    setCardDoneReady(false);
     setExportModalOpen(true);
     setExportPhase('exporting');
     setExportError(null);
@@ -388,6 +409,9 @@ export function CardStudio({
       setExportProgress(100);
       setExportPhase('done');
       setExportStatusLabel('ডাউনলোড সম্পন্ন হয়েছে ✓');
+      if (!isActiveRef.current || !exportModalOpenRef.current) {
+        setCardDoneReady(true);
+      }
       downloadBlob(blob, fileName);
       showFeedback('Saved 2048×2048 PNG');
     } catch {
@@ -444,17 +468,53 @@ export function CardStudio({
   }, [customAdorLoaded, isExporting, logoElements, media.mediaElement, showFeedback]);
 
   useEffect(() => {
+    if (!isActive) return;
     onRegisterExport(handleDownload);
     return () => onRegisterExport(null);
-  }, [handleDownload, onRegisterExport]);
+  }, [handleDownload, isActive, onRegisterExport]);
 
   useEffect(() => {
+    if (!isActive) return;
     onExportStateChange({
       label: isExporting ? 'Exporting…' : 'Export PNG',
       busy: isExporting,
       disabled: isExporting,
     });
-  }, [isExporting, onExportStateChange]);
+  }, [isActive, isExporting, onExportStateChange]);
+
+  useEffect(() => {
+    if (restoreModalSignal === lastRestoreSignalRef.current) return;
+    lastRestoreSignalRef.current = restoreModalSignal;
+    if (isExporting || lastExportedCard || exportError) {
+      setExportModalOpen(true);
+      setCardDoneReady(false);
+    }
+  }, [restoreModalSignal, isExporting, lastExportedCard, exportError]);
+
+  useEffect(() => {
+    if (!onBackgroundJobChange) return;
+    if (isExporting) {
+      onBackgroundJobChange({
+        id: 'card-export',
+        targetMode: 'card',
+        active: true,
+        done: false,
+        isExportModalMinimized: !exportModalOpen,
+        compactText: `Card ${Math.round(exportProgress)}%`,
+      });
+    } else if (cardDoneReady && !exportModalOpen) {
+      onBackgroundJobChange({
+        id: 'card-export',
+        targetMode: 'card',
+        active: false,
+        done: true,
+        isExportModalMinimized: true,
+        compactText: 'Card Ready ✓',
+      });
+    } else {
+      onBackgroundJobChange(null);
+    }
+  }, [onBackgroundJobChange, isExporting, exportProgress, exportModalOpen, cardDoneReady]);
 
   const handleFontFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -890,7 +950,7 @@ export function CardStudio({
 
       {/* Non-dismissible Export Progress Modal with Auto-Hashtags */}
       <ExportProgressModal
-        open={exportModalOpen}
+        open={exportModalOpen && isActive}
         mode="card"
         phase={exportPhase}
         progress={exportProgress}
@@ -900,7 +960,11 @@ export function CardStudio({
         fileName={lastExportedCard?.fileName ?? null}
         onDownloadAgain={handleDownloadCardAgain}
         onShare={handleShareExportedCard}
-        onClose={() => setExportModalOpen(false)}
+        onMinimizeToBackground={() => setExportModalOpen(false)}
+        onClose={() => {
+          setExportModalOpen(false);
+          setCardDoneReady(false);
+        }}
       />
     </section>
   );

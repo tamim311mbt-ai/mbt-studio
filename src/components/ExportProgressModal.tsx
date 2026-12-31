@@ -7,6 +7,7 @@ import {
   Download,
   Hash,
   Loader2,
+  Minimize2,
   Share2,
   Sparkles,
   X,
@@ -27,6 +28,8 @@ interface ExportProgressModalProps {
   onDownloadAgain: () => void;
   onShare: () => void | Promise<void>;
   onClose: () => void;
+  /** Optional minimize action so users can inspect or work on the other tab without canceling export. */
+  onMinimizeToBackground?: () => void;
   /** Optional explicit cancel action (used for long Reel recordings only — never bound to backdrop/Escape). */
   onCancelExport?: () => void;
 }
@@ -69,6 +72,7 @@ export function ExportProgressModal({
   onDownloadAgain,
   onShare,
   onClose,
+  onMinimizeToBackground,
   onCancelExport,
 }: ExportProgressModalProps) {
   const [hashtags, setHashtags] = useState<string[]>([]);
@@ -85,21 +89,6 @@ export function ExportProgressModal({
     setHashtagNote(null);
     setHashtags([]);
   }, [open, sourceText]);
-
-  // Temporary browser tab/refresh guard while export is actively running
-  useEffect(() => {
-    if (!open || phase !== 'exporting') return;
-
-    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = '';
-    };
-
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => {
-      window.removeEventListener('beforeunload', handleBeforeUnload);
-    };
-  }, [open, phase]);
 
   // Allow Escape key to close ONLY after export completes or errors
   useEffect(() => {
@@ -193,7 +182,7 @@ export function ExportProgressModal({
             </div>
           </div>
 
-          {!isLocked && (
+          {!isLocked ? (
             <button
               type="button"
               onClick={onClose}
@@ -202,6 +191,18 @@ export function ExportProgressModal({
             >
               <X className="w-4 h-4" />
             </button>
+          ) : (
+            onMinimizeToBackground && (
+              <button
+                type="button"
+                onClick={onMinimizeToBackground}
+                title="Minimize to background (continue working across tabs)"
+                className="h-8 px-2.5 rounded-lg border border-[#EAB308] bg-white hover:bg-[#FEF9C3] text-[11px] font-semibold text-[#713F12] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Minimize2 className="w-3.5 h-3.5" />
+                <span>Background</span>
+              </button>
+            )
           )}
         </div>
 
@@ -349,15 +350,26 @@ export function ExportProgressModal({
               <span className="text-[11px] text-[#713F12]/85">
                 এক্সপোর্ট চলাকালীন মডালটি লক করা আছে।
               </span>
-              {onCancelExport && (
-                <button
-                  type="button"
-                  onClick={onCancelExport}
-                  className="h-8 px-3 rounded-lg border border-red-300 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  Cancel
-                </button>
-              )}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onMinimizeToBackground && (
+                  <button
+                    type="button"
+                    onClick={onMinimizeToBackground}
+                    className="h-8 px-2.5 rounded-lg border border-[#EAB308] bg-white hover:bg-[#FEF9C3] text-xs font-semibold text-[#713F12] cursor-pointer whitespace-nowrap"
+                  >
+                    Hide Modal
+                  </button>
+                )}
+                {onCancelExport && (
+                  <button
+                    type="button"
+                    onClick={onCancelExport}
+                    className="h-8 px-3 rounded-lg border border-red-300 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
             </div>
           ) : phase === 'done' ? (
             <div className="flex flex-wrap items-center gap-2">

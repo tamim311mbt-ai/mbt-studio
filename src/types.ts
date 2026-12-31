@@ -306,3 +306,14 @@ export interface GenerationJobResponse {
   result?: StudioGenerationResponse;
   error?: string;
 }
+
+export interface BackgroundJobStatus {
+  id: 'reel-voice' | 'reel-export' | 'card-export';
+  targetMode: StudioMode;
+  active: boolean;
+  done: boolean;
+  retrying?: boolean;
+  compactText: string;
+  isExportModalMinimized?: boolean;
+}
+

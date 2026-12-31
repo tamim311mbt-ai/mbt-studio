@@ -37,6 +37,7 @@ import {
   MOTION_PRESET_OPTIONS,
   VOICE_OPTIONS,
   VOICE_STYLE_OPTIONS,
+  type BackgroundJobStatus,
   type BackgroundPrefs,
   type FontChoice,
   type FontWeightChoice,
@@ -63,6 +64,7 @@ import { downloadBlob, shareOrDownloadBlob } from '../utils/share';
 import { formatShortClock } from '../utils/srtFormat';
 import {
   generateVoiceAndCaptionsInBrowser,
+  isAbortError,
   splitScriptIntoChunks,
 } from '../utils/standaloneGemini';
 import { formatTimeShort, parseSubtitles } from '../utils/subtitleParser';
@@ -93,6 +95,8 @@ const REEL_DRAWER_TITLES: Record<MobileTabId, string> = {
 };
 
 interface ReelStudioProps {
+  isActive: boolean;
+  restoreModalSignal: number;
   draft: VideoDraft;
   onChange: (next: VideoDraft) => void;
   customAdorLoaded: boolean;
@@ -112,6 +116,7 @@ interface ReelStudioProps {
   onOpenSettings: () => void;
   onRegisterExport: (fn: (() => void | Promise<void>) | null) => void;
   onExportStateChange: (state: ExportControlState) => void;
+  onBackgroundJobChange?: (kind: 'voice' | 'export', job: BackgroundJobStatus | null) => void;
 }
 
 interface AudioGraph {
@@ -154,6 +159,8 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
 }
 
 export function ReelStudio({
+  isActive,
+  restoreModalSignal,
   draft,
   onChange,
   customAdorLoaded,
@@ -173,11 +180,16 @@ export function ReelStudio({
   onOpenSettings,
   onRegisterExport,
   onExportStateChange,
+  onBackgroundJobChange,
 }: ReelStudioProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const waveformRef = useRef<HTMLDivElement | null>(null);
   const draftRef = useRef(draft);
+  const isActiveRef = useRef(isActive);
+  const exportModalOpenRef = useRef(false);
+  const lastRestoreSignalRef = useRef(restoreModalSignal);
+  const voiceAbortControllerRef = useRef<AbortController | null>(null);
 
   const audioGraphRef = useRef<AudioGraph | null>(null);
   const frequencyDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
@@ -194,6 +206,9 @@ export function ReelStudio({
   const [sampleIndex, setSampleIndex] = useState(0);
   const [isGenerating, setIsGenerating] = useState(false);
   const [generationProgress, setGenerationProgress] = useState('Generating voiceover...');
+  const [voiceCompactStatus, setVoiceCompactStatus] = useState('Reel Voice...');
+  const [isVoiceRetrying, setIsVoiceRetrying] = useState(false);
+  const [voiceDoneReady, setVoiceDoneReady] = useState(false);
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [isEncodingMp3, setIsEncodingMp3] = useState(false);
 
@@ -207,6 +222,7 @@ export function ReelStudio({
   const [isRecording, setIsRecording] = useState(false);
   const [recordingProgress, setRecordingProgress] = useState(0);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportDoneReady, setExportDoneReady] = useState(false);
   const [exportPhase, setExportPhase] = useState<ExportModalPhase>('exporting');
   const [exportStatusLabel, setExportStatusLabel] = useState('অডিও ও ফ্রেম সিঙ্ক হচ্ছে...');
   const [exportError, setExportError] = useState<string | null>(null);
@@ -225,6 +241,17 @@ export function ReelStudio({
   useEffect(() => {
     draftRef.current = draft;
   }, [draft]);
+
+  useEffect(() => {
+    isActiveRef.current = isActive;
+    if (isActive) {
+      setVoiceDoneReady(false);
+    }
+  }, [isActive]);
+
+  useEffect(() => {
+    exportModalOpenRef.current = exportModalOpen;
+  }, [exportModalOpen]);
 
   // Smoothly update live 120 Hz bass boost filter gain
   useEffect(() => {
@@ -387,14 +414,22 @@ export function ReelStudio({
     });
   }, []);
 
-  // Wipe in-memory media on 15-minute auto-cleanup trigger
+  // Wipe in-memory media on 15-minute auto-cleanup / explicit Reset trigger
   useEffect(() => {
     if (resetToken === 0) return;
+    if (voiceAbortControllerRef.current) {
+      voiceAbortControllerRef.current.abort();
+      voiceAbortControllerRef.current = null;
+    }
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       isCancelledRef.current = true;
       mediaRecorderRef.current.stop();
     }
     clearGeneratedAudio();
+    setIsGenerating(false);
+    setIsVoiceRetrying(false);
+    setVoiceDoneReady(false);
+    setExportDoneReady(false);
     setGenerationError(null);
     setIsRecording(false);
     setRecordingProgress(0);
@@ -418,6 +453,14 @@ export function ReelStudio({
 
   useEffect(() => {
     return () => {
+      if (voiceAbortControllerRef.current) {
+        voiceAbortControllerRef.current.abort();
+        voiceAbortControllerRef.current = null;
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        isCancelledRef.current = true;
+        mediaRecorderRef.current.stop();
+      }
       if (audioGraphRef.current) {
         void audioGraphRef.current.ctx.close();
         audioGraphRef.current = null;
@@ -498,6 +541,7 @@ export function ReelStudio({
   useEffect(() => {
     let active = true;
     let lastUiUpdateMs = 0;
+    let lastHiddenIdleDrawMs = 0;
 
     const tick = (nowMs: number) => {
       if (!active) return;
@@ -515,6 +559,15 @@ export function ReelStudio({
         logoElement: curLogoElement,
         logoPrefs: curLogoPrefs,
       } = stateRef.current;
+
+      // Throttle hidden idle redraws when user is on Card tab and not recording/playing
+      if (!isActiveRef.current && !curRecording && !curPlaying) {
+        if (nowMs - lastHiddenIdleDrawMs < 350) {
+          rafRef.current = window.requestAnimationFrame(tick);
+          return;
+        }
+        lastHiddenIdleDrawMs = nowMs;
+      }
 
       let rawTime = 0;
       const audioEl = audioRef.current;
@@ -623,6 +676,12 @@ export function ReelStudio({
     showFeedback(`Loaded sample: ${SAMPLE_BENGALI_SCRIPTS[nextIdx].title}`);
   };
 
+  const handleCancelVoiceGeneration = useCallback(() => {
+    if (voiceAbortControllerRef.current) {
+      voiceAbortControllerRef.current.abort();
+    }
+  }, []);
+
   const handleGenerateVoiceover = async () => {
     if (isGenerating || isRecording) return;
 
@@ -645,6 +704,12 @@ export function ReelStudio({
       speakingRate: draftRef.current.speakingRate,
     });
 
+    if (voiceAbortControllerRef.current) {
+      voiceAbortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    voiceAbortControllerRef.current = controller;
+
     // Immediately clear all previous timed cues, subtitle text, audio buffer,
     // waveform, and skipped counters before starting the new generation request.
     clearGeneratedAudio();
@@ -660,7 +725,13 @@ export function ReelStudio({
       audioUrl: null,
     };
 
+    const totalEstParts = splitScriptIntoChunks(trimmedScript).length;
     setIsGenerating(true);
+    setVoiceDoneReady(false);
+    setIsVoiceRetrying(false);
+    setVoiceCompactStatus(
+      totalEstParts > 1 ? `Reel Voice 1/${totalEstParts}...` : 'Reel Voice...'
+    );
     setGenerationProgress(`Locked voice: ${lockedVoiceSelection.voiceId} · Synthesizing...`);
     setGenerationError(null);
 
@@ -669,8 +740,18 @@ export function ReelStudio({
         trimmedScript,
         trimmedKey,
         setGenerationProgress,
-        lockedVoiceSelection
+        lockedVoiceSelection,
+        {
+          signal: controller.signal,
+          onStatus: (info) => {
+            if (voiceAbortControllerRef.current !== controller) return;
+            setVoiceCompactStatus(info.compactLabel);
+            setIsVoiceRetrying(info.phase === 'retrying');
+          },
+        }
       );
+
+      if (controller.signal.aborted) return;
 
       const wavBlob = base64ToBlob(result.audioBase64, result.mimeType || 'audio/wav');
       const nextUrl = URL.createObjectURL(wavBlob);
@@ -691,6 +772,9 @@ export function ReelStudio({
         : result.srt;
 
       updateField('subtitleText', nextSubtitleText);
+      if (!isActiveRef.current) {
+        setVoiceDoneReady(true);
+      }
       const partCount = splitScriptIntoChunks(trimmedScript).length;
       showFeedback(
         partCount > 1
@@ -698,13 +782,22 @@ export function ReelStudio({
           : `Generated ${formatShortClock(result.durationMs)} voiceover · ${result.cues.length} cues`
       );
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'An unexpected error occurred while generating voiceover.';
-      setGenerationError(msg);
+      if (isAbortError(err)) {
+        setGenerationError(null);
+        showFeedback('Voice generation cancelled');
+      } else {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'An unexpected error occurred while generating voiceover.';
+        setGenerationError(msg);
+      }
     } finally {
-      setIsGenerating(false);
+      if (voiceAbortControllerRef.current === controller) {
+        voiceAbortControllerRef.current = null;
+        setIsGenerating(false);
+        setIsVoiceRetrying(false);
+      }
     }
   };
 
@@ -850,6 +943,7 @@ export function ReelStudio({
       return;
     }
 
+    setExportDoneReady(false);
     setExportModalOpen(true);
     setExportPhase('exporting');
     setExportError(null);
@@ -945,6 +1039,9 @@ export function ReelStudio({
       setRecordingProgress(100);
       setExportPhase('done');
       setExportStatusLabel('ডাউনলোড সম্পন্ন হয়েছে ✓');
+      if (!isActiveRef.current || !exportModalOpenRef.current) {
+        setExportDoneReady(true);
+      }
       downloadBlob(blob, fileName);
       showFeedback(`Reel ready (${extension.toUpperCase()})`);
     };
@@ -1013,19 +1110,79 @@ export function ReelStudio({
     }
   }, [exportedFileName, exportedVideo, showFeedback]);
 
-  // Wire top-bar primary Export button directly to Reel Video export (locked during active recording)
+  // Wire top-bar primary Export button directly to Reel Video export when Reel tab is active
   useEffect(() => {
+    if (!isActive) return;
     onRegisterExport(isRecording ? null : handleStartRecording);
     return () => onRegisterExport(null);
-  }, [handleStartRecording, isRecording, onRegisterExport]);
+  }, [handleStartRecording, isActive, isRecording, onRegisterExport]);
 
   useEffect(() => {
+    if (!isActive) return;
     onExportStateChange({
       label: isRecording ? `Exporting · ${Math.round(recordingProgress)}%` : 'Export Reel',
       busy: isRecording,
       disabled: isGenerating || isRecording,
     });
-  }, [isGenerating, isRecording, onExportStateChange, recordingProgress]);
+  }, [isActive, isGenerating, isRecording, onExportStateChange, recordingProgress]);
+
+  useEffect(() => {
+    if (restoreModalSignal === lastRestoreSignalRef.current) return;
+    lastRestoreSignalRef.current = restoreModalSignal;
+    if (isRecording || exportedVideo || exportError) {
+      setExportModalOpen(true);
+      setExportDoneReady(false);
+    }
+  }, [restoreModalSignal, isRecording, exportedVideo, exportError]);
+
+  useEffect(() => {
+    if (!onBackgroundJobChange) return;
+    if (isGenerating) {
+      onBackgroundJobChange('voice', {
+        id: 'reel-voice',
+        targetMode: 'video',
+        active: true,
+        done: false,
+        retrying: isVoiceRetrying,
+        compactText: voiceCompactStatus,
+      });
+    } else if (voiceDoneReady) {
+      onBackgroundJobChange('voice', {
+        id: 'reel-voice',
+        targetMode: 'video',
+        active: false,
+        done: true,
+        compactText: 'Reel Voice ✓',
+      });
+    } else {
+      onBackgroundJobChange('voice', null);
+    }
+  }, [onBackgroundJobChange, isGenerating, isVoiceRetrying, voiceCompactStatus, voiceDoneReady]);
+
+  useEffect(() => {
+    if (!onBackgroundJobChange) return;
+    if (isRecording) {
+      onBackgroundJobChange('export', {
+        id: 'reel-export',
+        targetMode: 'video',
+        active: true,
+        done: false,
+        isExportModalMinimized: !exportModalOpen,
+        compactText: `Reel ${Math.round(recordingProgress)}%`,
+      });
+    } else if (exportDoneReady && !exportModalOpen) {
+      onBackgroundJobChange('export', {
+        id: 'reel-export',
+        targetMode: 'video',
+        active: false,
+        done: true,
+        isExportModalMinimized: true,
+        compactText: 'Reel Ready ✓',
+      });
+    } else {
+      onBackgroundJobChange('export', null);
+    }
+  }, [onBackgroundJobChange, isRecording, recordingProgress, exportModalOpen, exportDoneReady]);
 
   const fontFamily =
     draft.font === 'ador'
@@ -1181,24 +1338,36 @@ export function ReelStudio({
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={() => void handleGenerateVoiceover()}
-        disabled={isGenerating || isRecording}
-        className="w-full min-h-10 py-2 px-4 rounded-xl bg-[#1F2937] hover:bg-[#374151] disabled:opacity-60 disabled:cursor-not-allowed text-[#FEFCE8] text-xs font-semibold inline-flex items-center justify-center gap-2 text-center leading-snug transition-colors cursor-pointer"
-      >
-        {isGenerating ? (
-          <>
-            <Loader2 className="w-4 h-4 animate-spin text-[#FDE047] shrink-0" />
-            <span>{generationProgress}</span>
-          </>
-        ) : (
-          <>
-            <Volume2 className="w-4 h-4 text-[#FDE047] shrink-0" />
-            <span>Generate Voice &amp; Captions</span>
-          </>
+      <div className="flex items-stretch gap-2">
+        <button
+          type="button"
+          onClick={() => void handleGenerateVoiceover()}
+          disabled={isGenerating || isRecording}
+          className="flex-1 min-h-10 py-2 px-4 rounded-xl bg-[#1F2937] hover:bg-[#374151] disabled:opacity-60 disabled:cursor-not-allowed text-[#FEFCE8] text-xs font-semibold inline-flex items-center justify-center gap-2 text-center leading-snug transition-colors cursor-pointer"
+        >
+          {isGenerating ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin text-[#FDE047] shrink-0" />
+              <span>{generationProgress}</span>
+            </>
+          ) : (
+            <>
+              <Volume2 className="w-4 h-4 text-[#FDE047] shrink-0" />
+              <span>Generate Voice &amp; Captions</span>
+            </>
+          )}
+        </button>
+        {isGenerating && (
+          <button
+            type="button"
+            onClick={handleCancelVoiceGeneration}
+            aria-label="Cancel voice generation"
+            className="min-h-10 px-3 rounded-xl border border-red-300 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 inline-flex items-center justify-center cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Cancel
+          </button>
         )}
-      </button>
+      </div>
     </div>
   );
 
@@ -1847,7 +2016,7 @@ export function ReelStudio({
 
       {/* Non-dismissible Export Progress Modal with Auto-Hashtags */}
       <ExportProgressModal
-        open={exportModalOpen}
+        open={exportModalOpen && isActive}
         mode="reel"
         phase={exportPhase}
         progress={recordingProgress}
@@ -1857,7 +2026,11 @@ export function ReelStudio({
         fileName={exportedFileName}
         onDownloadAgain={handleDownloadVideo}
         onShare={handleShareVideo}
-        onClose={() => setExportModalOpen(false)}
+        onMinimizeToBackground={() => setExportModalOpen(false)}
+        onClose={() => {
+          setExportModalOpen(false);
+          setExportDoneReady(false);
+        }}
         onCancelExport={isRecording ? handleCancelRecording : undefined}
       />
     </section>

@@ -56,7 +56,8 @@ function buildLockedStylePrompt(
         ? 'Deliver in an engaging, crisp, confident documentary host tone with clear emphasis on key words.'
         : 'Deliver like a serious, analytical, investigative Bangladeshi documentary narrator (like Decode Bangla) with measured, authoritative phrasing.';
 
-  let paceLine = 'Maintain a steady, natural 1.0x narration pace with deliberate pauses at dari (।), commas, and paragraph breaks.';
+  let paceLine =
+    'Maintain a steady, natural 1.0x narration pace with deliberate pauses at dari (।), commas, and paragraph breaks.';
   if (speakingRate <= 0.92) {
     paceLine = `Speak at a slower, deliberate ${speakingRate.toFixed(2)}x pace with unhurried articulation and clear pauses at dari (।), commas, and paragraph breaks.`;
   } else if (speakingRate >= 1.08) {
@@ -64,11 +65,11 @@ function buildLockedStylePrompt(
   }
 
   return (
-    `Speak in pure, authentic Bangladeshi Standard Bengali (প্রমিত বাংলা) with a natural Dhaka pronunciation. ` +
-    `Strictly avoid any Kolkata/West Bengal accent, Indian Bengali intonation, or Western/English phonetic accent. ` +
-    `Pronounce every Bengali vowel, consonant, and conjunct (যুক্তবর্ণ) clearly and natively. ` +
-    `${voiceTimbre} ${styleLine} ${paceLine} ` +
-    `Keep the exact same speaker voice identity, pitch register, and delivery energy throughout:\n\n`
+    `[Voice & Pronunciation Direction — DO NOT SPEAK THESE INSTRUCTIONS]\n` +
+    `1. Language & Accent: Speak in pure, natural, authentic Bangladeshi Standard Bangla (বিশুদ্ধ প্রমিত বাংলা উচ্চারণ) with native Dhaka pronunciation. Strictly avoid any English/Western phonetic accent on Bangla text, code-mixed English cadence, or Kolkata/West Bengal sing-song intonation.\n` +
+    `2. Bangla Phonetics: Articulate every Bangla vowel, dental vs. retroflex stop (ত/থ/দ/ধ vs ট/ঠ/ড/ঢ), aspirated consonant (খ, ঘ, ছ, ঝ, ঠ, ঢ, থ, ধ, ফ, ভ), nasalized vowel (ঁ), and conjunct (যুক্তবর্ণ) cleanly and naturally.\n` +
+    `3. Locked Speaker Identity: ${voiceTimbre} ${styleLine} ${paceLine} Keep the exact same speaker voice, pitch register, and prosody across every segment.\n\n` +
+    `Read ONLY the script below aloud:\n`
   );
 }
 
@@ -102,11 +103,22 @@ export function createLockedVoiceConfig(
   });
 }
 
+export interface VoiceJobProgressInfo {
+  phase: 'synthesizing' | 'aligning' | 'retrying' | 'stitching';
+  currentPart: number;
+  totalParts: number;
+  voiceId: VoiceId;
+  compactLabel: string;
+  detailMessage: string;
+}
+
 const INTER_CHUNK_PAUSE_MS = 260;
+const CHUNK_PACING_DELAY_MS = 600;
 const SINGLE_CHUNK_MAX_WORDS = 95;
 const TARGET_CHUNK_MAX_WORDS = 80;
 const MIN_TRAILING_CHUNK_WORDS = 24;
 const MAX_MERGED_CHUNK_WORDS = 108;
+const MIN_SUBSPLIT_WORDS = 26;
 
 const MAX_RETRIES = 3;
 const BASE_RETRY_DELAY_MS = 2000;
@@ -138,8 +150,38 @@ class GeminiHttpError extends Error {
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
+function createAbortError(): Error {
+  return new DOMException('Voice generation cancelled.', 'AbortError');
+}
+
+export function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(createAbortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function parseRetryAfterMs(headerVal: string | null): number | undefined {
@@ -159,6 +201,7 @@ function parseRetryAfterMs(headerVal: string | null): number | undefined {
 }
 
 function isRetryableGeminiError(err: unknown): boolean {
+  if (isAbortError(err)) return false;
   if (err instanceof GeminiHttpError) {
     if (RETRYABLE_HTTP_STATUSES.has(err.httpStatus)) return true;
     if (err.apiStatus && RETRYABLE_API_STATUSES.has(err.apiStatus.toUpperCase())) return true;
@@ -200,10 +243,11 @@ async function waitWithRetryCountdown(
   retryNum: number,
   maxRetries: number,
   reasonLabel: string,
-  onProgress?: (message: string) => void
+  onProgress?: (message: string, isRetrying?: boolean) => void,
+  signal?: AbortSignal
 ): Promise<void> {
   if (!onProgress) {
-    await sleep(delayMs);
+    await sleep(delayMs, signal);
     return;
   }
 
@@ -211,15 +255,17 @@ async function waitWithRetryCountdown(
   const startedAt = Date.now();
 
   while (true) {
+    throwIfAborted(signal);
     const elapsed = Date.now() - startedAt;
     const leftMs = delayMs - elapsed;
     if (leftMs <= 0) break;
 
     remainingSec = Math.max(1, Math.ceil(leftMs / 1000));
     onProgress(
-      `সার্ভার ব্যস্ত (${reasonLabel}) — ${remainingSec} সেকেন্ড পরে আবার চেষ্টা (${retryNum}/${maxRetries}) · Retrying in ${remainingSec}s`
+      `সার্ভার ব্যস্ত (${reasonLabel}) — ${remainingSec} সেকেন্ড পরে আবার চেষ্টা (${retryNum}/${maxRetries}) · Retrying in ${remainingSec}s`,
+      true
     );
-    await sleep(Math.min(1000, leftMs));
+    await sleep(Math.min(1000, leftMs), signal);
   }
 }
 
@@ -602,8 +648,10 @@ function isAuthOrKeyError(err: unknown): boolean {
 async function callGeminiRestOnce(
   model: string,
   apiKey: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<Record<string, unknown>> {
+  throwIfAborted(signal);
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model
   )}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -612,6 +660,7 @@ async function callGeminiRestOnce(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    signal,
   });
 
   const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'));
@@ -646,19 +695,23 @@ async function callGeminiRest(
   model: string,
   apiKey: string,
   body: Record<string, unknown>,
-  onProgress?: (message: string) => void
+  onProgress?: (message: string, isRetrying?: boolean) => void,
+  signal?: AbortSignal
 ): Promise<Record<string, unknown>> {
   let lastError: unknown;
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    throwIfAborted(signal);
     try {
       if (attempt > 0) {
         onProgress?.(
-          `আবার চেষ্টা করা হচ্ছে (${attempt}/${MAX_RETRIES})... · Retrying (${attempt}/${MAX_RETRIES})...`
+          `আবার চেষ্টা করা হচ্ছে (${attempt}/${MAX_RETRIES})... · Retrying (${attempt}/${MAX_RETRIES})...`,
+          true
         );
       }
-      return await callGeminiRestOnce(model, apiKey, body);
+      return await callGeminiRestOnce(model, apiKey, body, signal);
     } catch (err: unknown) {
+      if (isAbortError(err)) throw err;
       lastError = err;
       const canRetry = isRetryableGeminiError(err) && attempt < MAX_RETRIES;
       if (!canRetry) {
@@ -673,7 +726,14 @@ async function callGeminiRest(
 
       const delayMs = computeBackoffMs(attempt, err);
       const reasonLabel = getRetryReasonLabel(err);
-      await waitWithRetryCountdown(delayMs, attempt + 1, MAX_RETRIES, reasonLabel, onProgress);
+      await waitWithRetryCountdown(
+        delayMs,
+        attempt + 1,
+        MAX_RETRIES,
+        reasonLabel,
+        onProgress,
+        signal
+      );
     }
   }
 
@@ -684,7 +744,8 @@ async function synthesizeTtsChunkBrowser(
   text: string,
   apiKey: string,
   lockedVoice: Readonly<VoiceLockConfig>,
-  onProgress?: (message: string) => void
+  onProgress?: (message: string, isRetrying?: boolean) => void,
+  signal?: AbortSignal
 ): Promise<ParsedPcm> {
   if (!ALLOWED_VOICE_IDS.has(lockedVoice.voiceId)) {
     throw new Error(`Invalid locked voice identity "${lockedVoice.voiceId}".`);
@@ -709,7 +770,8 @@ async function synthesizeTtsChunkBrowser(
         },
       },
     },
-    onProgress
+    onProgress,
+    signal
   );
 
   const candidates =
@@ -732,6 +794,84 @@ async function synthesizeTtsChunkBrowser(
   return parseAudioBytes(rawBytes, audioPart.inlineData.mimeType);
 }
 
+/**
+ * Synthesize a chunk with automatic smaller sub-chunk fallback if a long single
+ * chunk hits length/empty-audio limits, always reusing the exact same locked voice.
+ */
+async function synthesizeChunkWithAutoSubSplit(
+  chunkText: string,
+  apiKey: string,
+  lockedVoice: Readonly<VoiceLockConfig>,
+  onProgress?: (message: string, isRetrying?: boolean) => void,
+  signal?: AbortSignal,
+  depth = 0
+): Promise<ParsedPcm> {
+  try {
+    return await synthesizeTtsChunkBrowser(chunkText, apiKey, lockedVoice, onProgress, signal);
+  } catch (err: unknown) {
+    if (isAbortError(err) || isAuthOrKeyError(err)) {
+      throw err;
+    }
+
+    const words = countWords(chunkText);
+    const errMsg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+    const looksLikeLengthOrEmptyLimit =
+      errMsg.includes('no audio data') ||
+      errMsg.includes('max_tokens') ||
+      errMsg.includes('too long') ||
+      errMsg.includes('length') ||
+      errMsg.includes('413');
+
+    // Only auto-split when single pass exceeds TTS limits / length and chunk is splittable
+    if (depth === 0 && words >= MIN_SUBSPLIT_WORDS && looksLikeLengthOrEmptyLimit) {
+      const halfWords = Math.max(18, Math.ceil(words / 2));
+      const subChunks = splitScriptIntoChunks(chunkText, halfWords, halfWords);
+      if (subChunks.length > 1) {
+        onProgress?.(
+          `অংশটি বড় হওয়ায় ${subChunks.length} ভাগে (${lockedVoice.voiceId} লকড) তৈরি হচ্ছে...`
+        );
+        let rate = 24000;
+        let channels = 1;
+        const pcms: Int16Array[] = [];
+        for (let s = 0; s < subChunks.length; s++) {
+          throwIfAborted(signal);
+          if (s > 0) await sleep(CHUNK_PACING_DELAY_MS, signal);
+          const parsed = await synthesizeChunkWithAutoSubSplit(
+            subChunks[s],
+            apiKey,
+            lockedVoice,
+            onProgress,
+            signal,
+            depth + 1
+          );
+          if (s === 0) {
+            rate = parsed.sampleRate || 24000;
+            channels = Math.max(1, Math.min(2, parsed.channels || 1));
+          }
+          const norm = normalizeChunkPcmToCanonical(parsed, rate, channels);
+          applyChunkEdgeFade(norm, rate, channels);
+          pcms.push(norm);
+        }
+        const totalSamples = pcms.reduce((acc, arr) => acc + arr.length, 0);
+        const combined = new Int16Array(totalSamples);
+        let offset = 0;
+        for (const p of pcms) {
+          combined.set(p, offset);
+          offset += p.length;
+        }
+        return {
+          sampleRate: rate,
+          channels,
+          bitsPerSample: 16,
+          pcmData: new Uint8Array(combined.buffer, combined.byteOffset, combined.byteLength),
+        };
+      }
+    }
+
+    throw err;
+  }
+}
+
 async function alignSubtitlesWithModelBrowser(
   model: string,
   apiKey: string,
@@ -742,7 +882,8 @@ async function alignSubtitlesWithModelBrowser(
   firstSpeechMs: number,
   lastSpeechMs: number,
   speechIntervals: SpeechInterval[],
-  onProgress?: (message: string) => void
+  onProgress?: (message: string, isRetrying?: boolean) => void,
+  signal?: AbortSignal
 ): Promise<AlignedSubtitleCue[]> {
   const audioForAlignment =
     wavBytes.length > 14 * 1024 * 1024 ? downsampleWavBytes(wavBytes) : wavBytes;
@@ -767,73 +908,74 @@ async function alignSubtitlesWithModelBrowser(
           },
         ],
       },
-    contents: [
-      {
-        parts: [
-          {
-            inlineData: {
-              mimeType: 'audio/wav',
-              data: uint8ArrayToBase64(audioForAlignment),
+      contents: [
+        {
+          parts: [
+            {
+              inlineData: {
+                mimeType: 'audio/wav',
+                data: uint8ArrayToBase64(audioForAlignment),
+              },
             },
-          },
-          { text: prompt },
-        ],
-      },
-    ],
-    generationConfig: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: 'OBJECT',
-        properties: {
-          cues: {
-            type: 'ARRAY',
-            items: {
-              type: 'OBJECT',
-              properties: {
-                startTime: {
-                  type: 'STRING',
-                  description: 'Strict valid SRT start timestamp formatted as HH:MM:SS,mmm',
-                },
-                endTime: {
-                  type: 'STRING',
-                  description: 'Strict valid SRT end timestamp formatted as HH:MM:SS,mmm',
-                },
-                text: {
-                  type: 'STRING',
-                  description: 'Short 3-to-5-word exact Shuddho Bangla phrase',
-                },
-                words: {
-                  type: 'ARRAY',
-                  description: 'Exact word-by-word timing inside this cue',
-                  items: {
-                    type: 'OBJECT',
-                    properties: {
-                      startTime: {
-                        type: 'STRING',
-                        description: 'Word start timestamp formatted as HH:MM:SS,mmm',
+            { text: prompt },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: 'OBJECT',
+          properties: {
+            cues: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  startTime: {
+                    type: 'STRING',
+                    description: 'Strict valid SRT start timestamp formatted as HH:MM:SS,mmm',
+                  },
+                  endTime: {
+                    type: 'STRING',
+                    description: 'Strict valid SRT end timestamp formatted as HH:MM:SS,mmm',
+                  },
+                  text: {
+                    type: 'STRING',
+                    description: 'Short 3-to-5-word exact Shuddho Bangla phrase',
+                  },
+                  words: {
+                    type: 'ARRAY',
+                    description: 'Exact word-by-word timing inside this cue',
+                    items: {
+                      type: 'OBJECT',
+                      properties: {
+                        startTime: {
+                          type: 'STRING',
+                          description: 'Word start timestamp formatted as HH:MM:SS,mmm',
+                        },
+                        endTime: {
+                          type: 'STRING',
+                          description: 'Word end timestamp formatted as HH:MM:SS,mmm',
+                        },
+                        text: {
+                          type: 'STRING',
+                          description: 'Single spoken word from this cue',
+                        },
                       },
-                      endTime: {
-                        type: 'STRING',
-                        description: 'Word end timestamp formatted as HH:MM:SS,mmm',
-                      },
-                      text: {
-                        type: 'STRING',
-                        description: 'Single spoken word from this cue',
-                      },
+                      required: ['startTime', 'endTime', 'text'],
                     },
-                    required: ['startTime', 'endTime', 'text'],
                   },
                 },
+                required: ['startTime', 'endTime', 'text'],
               },
-              required: ['startTime', 'endTime', 'text'],
             },
           },
+          required: ['cues'],
         },
-        required: ['cues'],
-      },
       },
     },
-    onProgress
+    onProgress,
+    signal
   );
 
   const candidates =
@@ -869,12 +1011,23 @@ async function alignSubtitlesWithModelBrowser(
       );
 }
 
+export interface VoiceGenerationOptions {
+  signal?: AbortSignal;
+  onStatus?: (info: VoiceJobProgressInfo) => void;
+}
+
 export async function generateVoiceAndCaptionsInBrowser(
   script: string,
   apiKey: string,
   onProgress: (message: string) => void,
-  voiceSelection?: VoiceSelectionOptions
+  voiceSelection?: VoiceSelectionOptions,
+  options?: VoiceGenerationOptions
 ): Promise<StudioGenerationResponse> {
+  const signal = options?.signal;
+  const onStatus = options?.onStatus;
+
+  throwIfAborted(signal);
+
   // Capture and freeze voice identity & delivery parameters ONCE before chunking.
   const lockedVoice = createLockedVoiceConfig(voiceSelection);
 
@@ -897,19 +1050,49 @@ export async function generateVoiceAndCaptionsInBrowser(
   let usedCaptionModel = PRIMARY_SRT_MODEL;
 
   for (let i = 0; i < totalParts; i++) {
+    throwIfAborted(signal);
+    if (i > 0) {
+      await sleep(CHUNK_PACING_DELAY_MS, signal);
+    }
+
     const chunkText = chunks[i];
     const partLabel = isMultiPart ? `part ${i + 1}/${totalParts}` : '';
     const bnPartLabel = isMultiPart ? `অংশ ${i + 1}/${totalParts}` : '';
 
-    const partProgress = (msg: string) => {
-      if (isMultiPart) {
-        onProgress(`Generating ${partLabel} (${lockedVoice.voiceId} locked) · ${msg}`);
-      } else {
-        onProgress(`${lockedVoice.voiceId} · ${msg}`);
-      }
+    const emitStatus = (
+      phase: VoiceJobProgressInfo['phase'],
+      detailMessage: string,
+      compactOverride?: string
+    ) => {
+      onProgress(detailMessage);
+      onStatus?.({
+        phase,
+        currentPart: i + 1,
+        totalParts,
+        voiceId: lockedVoice.voiceId,
+        compactLabel:
+          compactOverride ??
+          (isMultiPart ? `Reel Voice ${i + 1}/${totalParts}...` : 'Reel Voice...'),
+        detailMessage,
+      });
     };
 
-    onProgress(
+    const partProgress = (msg: string, isRetrying = false) => {
+      const full = isMultiPart
+        ? `Generating ${partLabel} (${lockedVoice.voiceId} locked) · ${msg}`
+        : `${lockedVoice.voiceId} · ${msg}`;
+      const compact = isRetrying
+        ? isMultiPart
+          ? `Retry ${i + 1}/${totalParts}...`
+          : 'Retrying Voice...'
+        : isMultiPart
+          ? `Reel Voice ${i + 1}/${totalParts}...`
+          : 'Reel Voice...';
+      emitStatus(isRetrying ? 'retrying' : 'synthesizing', full, compact);
+    };
+
+    emitStatus(
+      'synthesizing',
       isMultiPart
         ? `Generating ${partLabel} (${lockedVoice.voiceId} locked) · ${bnPartLabel} ভয়েস তৈরি হচ্ছে...`
         : `Synthesizing ${lockedVoice.voiceId} voiceover...`
@@ -917,9 +1100,15 @@ export async function generateVoiceAndCaptionsInBrowser(
 
     let rawParsed: ParsedPcm;
     try {
-      rawParsed = await synthesizeTtsChunkBrowser(chunkText, apiKey, lockedVoice, partProgress);
+      rawParsed = await synthesizeChunkWithAutoSubSplit(
+        chunkText,
+        apiKey,
+        lockedVoice,
+        partProgress,
+        signal
+      );
     } catch (err: unknown) {
-      if (isAuthOrKeyError(err)) {
+      if (isAbortError(err) || isAuthOrKeyError(err)) {
         throw err;
       }
       const detail = err instanceof Error ? err.message : String(err);
@@ -930,6 +1119,8 @@ export async function generateVoiceAndCaptionsInBrowser(
       }
       throw err instanceof Error ? err : new Error(detail);
     }
+
+    throwIfAborted(signal);
 
     if (i === 0) {
       canonicalSampleRate = rawParsed.sampleRate || 24000;
@@ -954,14 +1145,18 @@ export async function generateVoiceAndCaptionsInBrowser(
 
     // Analyze exact acoustic metrics for this chunk directly from its decoded WAV
     const chunkMetrics = await decodeAudioBlobWithWebAudio(chunkBlob);
+    throwIfAborted(signal);
+
     const exactChunkDurationMs = Math.max(1, Math.round((chunkFrames / canonicalSampleRate) * 1000));
     const chunkOffsetMs = (cumulativeFrames / canonicalSampleRate) * 1000;
     const chunkEndLimitMs = ((cumulativeFrames + chunkFrames) / canonicalSampleRate) * 1000;
 
-    onProgress(
+    emitStatus(
+      'aligning',
       isMultiPart
         ? `Aligning ${partLabel} (Captions) · ${bnPartLabel} সাবটাইটেল সিঙ্ক হচ্ছে...`
-        : 'Aligning 3–5 word Bengali captions with zero drift...'
+        : 'Aligning 3–5 word Bengali captions with zero drift...',
+      isMultiPart ? `Sync ${i + 1}/${totalParts}...` : 'Syncing Captions...'
     );
 
     let chunkCues: AlignedSubtitleCue[];
@@ -979,10 +1174,23 @@ export async function generateVoiceAndCaptionsInBrowser(
           startMs: Math.min(exactChunkDurationMs, iv.startMs),
           endMs: Math.min(exactChunkDurationMs, iv.endMs),
         })),
-        partProgress
+        (msg, isRetrying) => {
+          emitStatus(
+            isRetrying ? 'retrying' : 'aligning',
+            isMultiPart ? `Aligning ${partLabel} · ${msg}` : msg,
+            isRetrying
+              ? isMultiPart
+                ? `Retry ${i + 1}/${totalParts}...`
+                : 'Retrying Sync...'
+              : isMultiPart
+                ? `Sync ${i + 1}/${totalParts}...`
+                : 'Syncing Captions...'
+          );
+        },
+        signal
       );
     } catch (err: unknown) {
-      if (isAuthOrKeyError(err)) {
+      if (isAbortError(err) || isAuthOrKeyError(err)) {
         throw err;
       }
 
@@ -1005,10 +1213,16 @@ export async function generateVoiceAndCaptionsInBrowser(
             chunkMetrics.firstSpeechMs,
             Math.min(exactChunkDurationMs, chunkMetrics.lastSpeechMs),
             chunkMetrics.speechIntervals,
-            partProgress
+            (retryMsg, isRetrying) => {
+              emitStatus(
+                isRetrying ? 'retrying' : 'aligning',
+                isMultiPart ? `Aligning ${partLabel} · ${retryMsg}` : retryMsg
+              );
+            },
+            signal
           );
         } catch (fallbackErr: unknown) {
-          if (isAuthOrKeyError(fallbackErr)) throw fallbackErr;
+          if (isAbortError(fallbackErr) || isAuthOrKeyError(fallbackErr)) throw fallbackErr;
           chunkCues = buildProportionalFallbackCues(
             chunkText,
             exactChunkDurationMs,
@@ -1085,11 +1299,19 @@ export async function generateVoiceAndCaptionsInBrowser(
     }
   }
 
-  onProgress(
-    isMultiPart
-      ? `Stitching ${totalParts} parts into one continuous voiceover...`
-      : 'Finalizing audio waveform...'
-  );
+  throwIfAborted(signal);
+  const finalMsg = isMultiPart
+    ? `Stitching ${totalParts} parts into one continuous voiceover...`
+    : 'Finalizing audio waveform...';
+  onProgress(finalMsg);
+  onStatus?.({
+    phase: 'stitching',
+    currentPart: totalParts,
+    totalParts,
+    voiceId: lockedVoice.voiceId,
+    compactLabel: 'Stitching Audio...',
+    detailMessage: finalMsg,
+  });
 
   const totalSamples = cumulativeFrames * canonicalChannels;
   const stitchedPcm = new Int16Array(totalSamples);

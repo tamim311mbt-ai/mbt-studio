@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, Loader2, RotateCcw, Settings, X } from 'lucide-react';
+import { CheckCircle2, Download, Loader2, RotateCcw, Settings, X } from 'lucide-react';
 import { ApiKeySettingsModal } from './components/ApiKeySettingsModal';
 import { CardStudio } from './components/CardStudio';
 import { ReelStudio } from './components/ReelStudio';
@@ -8,6 +8,7 @@ import {
   DEFAULT_CARD_DRAFT,
   DEFAULT_LOGO_PREFS,
   DEFAULT_VIDEO_DRAFT,
+  type BackgroundJobStatus,
   type CardDraft,
   type LogoPrefs,
   type LogoSlot,
@@ -99,12 +100,45 @@ export default function App() {
     busy: false,
     disabled: false,
   });
+  const [bgJobs, setBgJobs] = useState<{
+    voice: BackgroundJobStatus | null;
+    reelExport: BackgroundJobStatus | null;
+    cardExport: BackgroundJobStatus | null;
+  }>({
+    voice: null,
+    reelExport: null,
+    cardExport: null,
+  });
+  const [cardRestoreSignal, setCardRestoreSignal] = useState(0);
+  const [reelRestoreSignal, setReelRestoreSignal] = useState(0);
 
   const exportHandlerRef = useRef<(() => void | Promise<void>) | null>(null);
   const cardSaveTimerRef = useRef<number | null>(null);
   const videoSaveTimerRef = useRef<number | null>(null);
   const logoSaveTimerRef = useRef<number | null>(null);
   const lastTouchRef = useRef<number>(Date.now());
+  const hasAnyActiveJobRef = useRef(false);
+
+  const hasAnyActiveJob = Boolean(
+    bgJobs.voice?.active || bgJobs.reelExport?.active || bgJobs.cardExport?.active
+  );
+
+  useEffect(() => {
+    hasAnyActiveJobRef.current = hasAnyActiveJob;
+  }, [hasAnyActiveJob]);
+
+  // Keep browser unload warning active whenever ANY background voice or export job is running
+  useEffect(() => {
+    if (!hasAnyActiveJob) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [hasAnyActiveJob]);
 
   const handleRegisterExport = useCallback((fn: (() => void | Promise<void>) | null) => {
     exportHandlerRef.current = fn;
@@ -116,6 +150,34 @@ export default function App() {
         ? prev
         : next
     );
+  }, []);
+
+  const handleCardBgJobChange = useCallback((job: BackgroundJobStatus | null) => {
+    setBgJobs((prev) => (prev.cardExport === job ? prev : { ...prev, cardExport: job }));
+  }, []);
+
+  const handleReelBgJobChange = useCallback(
+    (kind: 'voice' | 'export', job: BackgroundJobStatus | null) => {
+      setBgJobs((prev) =>
+        kind === 'voice'
+          ? prev.voice === job
+            ? prev
+            : { ...prev, voice: job }
+          : prev.reelExport === job
+            ? prev
+            : { ...prev, reelExport: job }
+      );
+    },
+    []
+  );
+
+  const handleJumpToJob = useCallback((job: BackgroundJobStatus) => {
+    setMode(job.targetMode);
+    if (job.id === 'card-export') {
+      setCardRestoreSignal((n) => n + 1);
+    } else if (job.id === 'reel-export') {
+      setReelRestoreSignal((n) => n + 1);
+    }
   }, []);
 
   const cancelPendingSaves = useCallback(() => {
@@ -182,6 +244,10 @@ export default function App() {
   }, [cancelPendingSaves]);
 
   const checkExpiryAndCleanup = useCallback(() => {
+    if (hasAnyActiveJobRef.current) {
+      touchLastActiveTimestamp(Date.now());
+      return false;
+    }
     const lastActive = readLastActiveTimestamp();
     if (lastActive === null) return false;
     if (Date.now() - lastActive >= INACTIVITY_LIMIT_MS) {
@@ -320,6 +386,11 @@ export default function App() {
     ? exportState.label
     : exportState.label.replace(/\s+(PNG|Reel)$/i, '');
 
+  const visibleHeaderJobs = [bgJobs.voice, bgJobs.reelExport, bgJobs.cardExport].filter(
+    (job): job is BackgroundJobStatus =>
+      Boolean(job && (job.targetMode !== mode || job.isExportModalMinimized))
+  );
+
   return (
     <div className="h-[100dvh] w-full max-w-full overflow-hidden bg-[#FEFCE8] text-[#1F2937] flex flex-col animate-studio-in">
       {/* Sticky Pro Editor Top Bar (Zero Clipping on Narrow Mobile & Desktop) */}
@@ -367,8 +438,31 @@ export default function App() {
           </button>
         </nav>
 
-        {/* Right: Quiet API + Draft Status + Primary Export */}
+        {/* Right: Background Job Pill(s) + API/Draft Status + Primary Export */}
         <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
+          {visibleHeaderJobs.map((job) => (
+            <button
+              key={job.id}
+              type="button"
+              onClick={() => handleJumpToJob(job)}
+              title={`Jump back to ${job.targetMode === 'card' ? 'Card' : 'Reel'} (${job.compactText})`}
+              className={`hidden sm:inline-flex h-8 px-2.5 rounded-lg border text-[11px] font-semibold items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                job.done
+                  ? 'border-emerald-400 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  : job.retrying
+                    ? 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                    : 'border-[#EAB308] bg-[#FEF9C3] text-[#713F12] hover:bg-[#FEF08A]'
+              }`}
+            >
+              {job.done ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+              ) : (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#854D0E] shrink-0" />
+              )}
+              <span className="tabular-nums">{job.compactText}</span>
+            </button>
+          ))}
+
           <div className="hidden xl:flex items-center gap-2 text-xs text-[#4B5563] whitespace-nowrap mr-1">
             <span className="tabular-nums">
               {draftStatus === 'saving' ? 'Saving…' : 'Saved'}
@@ -419,6 +513,34 @@ export default function App() {
         </div>
       </header>
 
+      {/* Mobile Compact Live Background Job Strip (< 640px) so top bar never clips */}
+      {visibleHeaderJobs.length > 0 && (
+        <div className="sm:hidden shrink-0 flex items-center gap-1.5 overflow-x-auto border-b border-[#FDE047] bg-[#FFFBEB] px-2.5 py-1.5">
+          {visibleHeaderJobs.map((job) => (
+            <button
+              key={job.id}
+              type="button"
+              onClick={() => handleJumpToJob(job)}
+              className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                job.done
+                  ? 'border-emerald-400 bg-emerald-50 text-emerald-800'
+                  : job.retrying
+                    ? 'border-amber-400 bg-amber-50 text-amber-900'
+                    : 'border-[#EAB308] bg-[#FEF9C3] text-[#713F12]'
+              }`}
+            >
+              {job.done ? (
+                <CheckCircle2 className="w-3 h-3 text-emerald-700 shrink-0" />
+              ) : (
+                <Loader2 className="w-3 h-3 animate-spin text-[#854D0E] shrink-0" />
+              )}
+              <span className="tabular-nums">{job.compactText}</span>
+              <span className="text-[10px] opacity-75">· Open</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Optional Slim Notice Bar */}
       {cleanupNotice && (
         <div
@@ -437,10 +559,22 @@ export default function App() {
         </div>
       )}
 
-      {/* Locked-Height Studio Workspace (Internal Scrolling Only) */}
-      <main className="flex-1 min-h-0 min-w-0 w-full overflow-hidden">
-        {mode === 'card' ? (
+      {/* Locked-Height Studio Workspace (Keep both tabs mounted so voice/export jobs never abort on tab switch) */}
+      <main className="relative flex-1 min-h-0 min-w-0 w-full overflow-hidden">
+        <div
+          aria-hidden={mode !== 'card'}
+          ref={(el) => {
+            if (el) el.inert = mode !== 'card';
+          }}
+          className={
+            mode === 'card'
+              ? 'relative z-10 h-full w-full min-h-0 min-w-0'
+              : 'absolute inset-0 h-full w-full min-h-0 min-w-0 opacity-0 pointer-events-none -z-10'
+          }
+        >
           <CardStudio
+            isActive={mode === 'card'}
+            restoreModalSignal={cardRestoreSignal}
             draft={cardDraft}
             onChange={handleCardDraftChange}
             customAdorLoaded={customAdorLoaded}
@@ -459,9 +593,24 @@ export default function App() {
             onRestoreOriginalLogo={(slot) => void logo.restoreOriginalLogo(slot)}
             onRegisterExport={handleRegisterExport}
             onExportStateChange={handleExportStateChange}
+            onBackgroundJobChange={handleCardBgJobChange}
           />
-        ) : (
+        </div>
+
+        <div
+          aria-hidden={mode !== 'video'}
+          ref={(el) => {
+            if (el) el.inert = mode !== 'video';
+          }}
+          className={
+            mode === 'video'
+              ? 'relative z-10 h-full w-full min-h-0 min-w-0'
+              : 'absolute inset-0 h-full w-full min-h-0 min-w-0 opacity-0 pointer-events-none -z-10'
+          }
+        >
           <ReelStudio
+            isActive={mode === 'video'}
+            restoreModalSignal={reelRestoreSignal}
             draft={videoDraft}
             onChange={handleVideoDraftChange}
             customAdorLoaded={customAdorLoaded}
@@ -481,8 +630,9 @@ export default function App() {
             onOpenSettings={() => setShowSettingsModal(true)}
             onRegisterExport={handleRegisterExport}
             onExportStateChange={handleExportStateChange}
+            onBackgroundJobChange={handleReelBgJobChange}
           />
-        )}
+        </div>
       </main>
 
       <ApiKeySettingsModal
@@ -495,3 +645,4 @@ export default function App() {
     </div>
   );
 }
+
