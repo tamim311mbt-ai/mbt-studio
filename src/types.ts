@@ -9,6 +9,8 @@ export type MediaKind = 'image' | 'video';
 export type ContrastMode = 'auto' | 'dark' | 'light';
 export type BgTintMode = 'dark' | 'light';
 export type TextShadowMode = 'none' | 'soft';
+export type LogoSlot = 'lightBg' | 'darkBg';
+export type LogoSelectionMode = 'auto' | 'force-light-logo' | 'force-dark-logo';
 
 export type MotionPreset =
   | 'elasticPop'
@@ -98,10 +100,13 @@ export interface SubtitleCue {
 
 export interface LogoPrefs {
   visible: boolean;
+  mode: LogoSelectionMode;
   scale: number; // 0.4 to 2.2
   padding: number; // Logical px from top-right corner on 2048px card scale (36 - 220)
   opacity: number; // 0.25 to 1.0
   fileName: string | null;
+  lightBgFileName: string | null;
+  darkBgFileName: string | null;
 }
 
 export interface ActiveMediaAsset {
@@ -117,10 +122,13 @@ export interface ActiveMediaAsset {
 
 export const DEFAULT_LOGO_PREFS: LogoPrefs = {
   visible: true,
+  mode: 'auto',
   scale: 1.0,
   padding: 96,
   opacity: 0.95,
   fileName: null,
+  lightBgFileName: null,
+  darkBgFileName: null,
 };
 
 export const HIGHLIGHT_COLOR_PRESETS: Array<{ label: string; hex: string }> = [

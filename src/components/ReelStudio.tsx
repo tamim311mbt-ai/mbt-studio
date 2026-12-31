@@ -30,13 +30,14 @@ import {
 import type { ExportControlState } from '../App';
 import { SAMPLE_BENGALI_SCRIPTS } from '../data/sampleScripts';
 import { useCanvasMediaGestures } from '../hooks/useCanvasMediaGestures';
-import type { ActiveLogoAsset } from '../hooks/useLogoAsset';
+import type { DualLogoAssets, DualLogoElements } from '../hooks/useLogoAsset';
 import { useMediaAsset } from '../hooks/useMediaAsset';
 import {
   MOTION_PRESET_OPTIONS,
   type BackgroundPrefs,
   type FontChoice,
   type LogoPrefs,
+  type LogoSlot,
   type MediaTransformPrefs,
   type MotionMode,
   type MotionPreset,
@@ -91,16 +92,16 @@ interface ReelStudioProps {
   customAdorLoaded: boolean;
   resetToken: number;
   logoPrefs: LogoPrefs;
-  logoAsset: ActiveLogoAsset | null;
-  logoElement: HTMLImageElement | null;
-  isRemovingLogoBg: boolean;
+  logoAssets: DualLogoAssets;
+  logoElements: DualLogoElements;
+  removingLogoSlot: LogoSlot | null;
   logoBgProgress: BgRemovalProgress | null;
-  logoNote: string | null;
+  logoNotes: Record<LogoSlot, string | null>;
   onUpdateLogoPrefs: (patch: Partial<LogoPrefs>) => void;
-  onSelectLogoFile: (file: File) => void;
-  onRemoveLogo: () => void;
-  onRemoveLogoBackground: () => void;
-  onRestoreOriginalLogo: () => void;
+  onSelectLogoFile: (slot: LogoSlot, file: File) => void;
+  onRemoveLogo: (slot: LogoSlot) => void;
+  onRemoveLogoBackground: (slot: LogoSlot) => void;
+  onRestoreOriginalLogo: (slot: LogoSlot) => void;
   savedApiKey: string;
   onOpenSettings: () => void;
   onRegisterExport: (fn: (() => void | Promise<void>) | null) => void;
@@ -152,11 +153,11 @@ export function ReelStudio({
   customAdorLoaded,
   resetToken,
   logoPrefs,
-  logoAsset,
-  logoElement,
-  isRemovingLogoBg,
+  logoAssets,
+  logoElements,
+  removingLogoSlot,
   logoBgProgress,
-  logoNote,
+  logoNotes,
   onUpdateLogoPrefs,
   onSelectLogoFile,
   onRemoveLogo,
@@ -327,7 +328,7 @@ export function ReelStudio({
     audioUrl,
     customAdorLoaded,
     mediaElement: media.mediaElement,
-    logoElement,
+    logoElement: logoElements,
     logoPrefs,
   });
 
@@ -341,7 +342,7 @@ export function ReelStudio({
       audioUrl,
       customAdorLoaded,
       mediaElement: media.mediaElement,
-      logoElement,
+      logoElement: logoElements,
       logoPrefs,
     };
   }, [
@@ -353,7 +354,7 @@ export function ReelStudio({
     audioUrl,
     customAdorLoaded,
     media.mediaElement,
-    logoElement,
+    logoElements,
     logoPrefs,
   ]);
 
@@ -1490,10 +1491,10 @@ export function ReelStudio({
 
       <LogoSetupPanel
         prefs={logoPrefs}
-        asset={logoAsset}
-        isRemovingBg={isRemovingLogoBg}
+        assets={logoAssets}
+        removingSlot={removingLogoSlot}
         bgProgress={logoBgProgress}
-        note={logoNote}
+        notes={logoNotes}
         onUpdatePrefs={onUpdateLogoPrefs}
         onSelectFile={onSelectLogoFile}
         onRemoveLogo={onRemoveLogo}
@@ -1521,7 +1522,7 @@ export function ReelStudio({
   };
 
   return (
-    <section className="h-full w-full min-h-0 flex flex-col lg:grid lg:grid-cols-[minmax(300px,340px)_minmax(0,1fr)_minmax(300px,340px)] xl:grid-cols-[360px_minmax(0,1fr)_360px] overflow-hidden">
+    <section className="h-full w-full max-w-full min-h-0 min-w-0 flex flex-col lg:grid lg:grid-cols-[minmax(260px,320px)_minmax(0,1fr)_minmax(280px,340px)] xl:grid-cols-[minmax(280px,340px)_minmax(0,1fr)_minmax(300px,360px)] overflow-hidden">
       <audio
         ref={audioRef}
         src={audioUrl ?? undefined}
@@ -1541,20 +1542,20 @@ export function ReelStudio({
       />
 
       {/* Desktop Left Dock: Text-Only Script, Voice Generation, Waveform & Timed Cues */}
-      <aside className="hidden lg:flex lg:flex-col min-h-0 overflow-y-auto overscroll-contain border-r border-[#FDE047] bg-[#FFFBEB]/85 p-5 space-y-5">
+      <aside className="hidden lg:flex lg:flex-col min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain border-r border-[#FDE047] bg-[#FFFBEB]/85 p-5 space-y-5">
         {scriptSection}
         <hr className="border-[#FDE047]/80" />
         {voiceAndCuesSection}
       </aside>
 
       {/* Center Live 9:16 Stage (Desktop Center Column & Mobile Pinned Preview) */}
-      <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-3 sm:px-5 py-2.5 lg:py-4 overflow-hidden bg-[#FEFCE8]">
-        <div className="flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden [container-type:size]">
+      <div className="flex-1 min-h-0 min-w-0 w-full flex flex-col items-center justify-center px-3 sm:px-5 py-2 lg:py-4 overflow-hidden bg-[#FEFCE8]">
+        <div className="flex-1 min-h-0 min-w-0 w-full flex items-center justify-center p-1 sm:p-1.5 overflow-hidden [container-type:size]">
           <div
             onDragOver={handleCanvasDragOver}
             onDragLeave={() => setIsCanvasDropActive(false)}
             onDrop={handleCanvasDrop}
-            className={`w-[min(100cqw,calc(100cqh*9/16))] h-[min(100cqh,calc(100cqw*16/9))] rounded-2xl overflow-hidden transition-all shadow-[0_14px_38px_-18px_rgba(133,77,14,0.3)] ${
+            className={`aspect-[9/16] max-w-full max-h-full w-[min(calc(100cqw-10px),calc((100cqh-10px)*9/16))] h-[min(calc(100cqh-10px),calc((100cqw-10px)*16/9))] rounded-2xl overflow-hidden transition-all shadow-[0_14px_38px_-18px_rgba(133,77,14,0.3)] ${
               isCanvasDropActive
                 ? 'border-2 border-[#854D0E] ring-4 ring-[#FDE047]/60'
                 : 'border border-[#EAB308]/80'
@@ -1574,7 +1575,7 @@ export function ReelStudio({
         </div>
 
         {/* Compact Pinned Transport & Export Bar */}
-        <div className="shrink-0 w-full max-w-[380px] mt-2.5 space-y-1.5">
+        <div className="shrink-0 w-full max-w-[380px] mt-2 space-y-1.5">
           <input
             type="range"
             min={0}
@@ -1680,7 +1681,7 @@ export function ReelStudio({
       </div>
 
       {/* Desktop Right Inspector: Sync, Words/Chunk, Motion, Font, Highlights & Media/BG Removal */}
-      <aside className="hidden lg:flex lg:flex-col min-h-0 overflow-y-auto overscroll-contain border-l border-[#FDE047] bg-[#FFFBEB]/85 p-5 space-y-5">
+      <aside className="hidden lg:flex lg:flex-col min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain border-l border-[#FDE047] bg-[#FFFBEB]/85 p-5 space-y-5">
         {motionAndTimingSection}
         <hr className="border-[#FDE047]/80" />
         {highlightSection}

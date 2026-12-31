@@ -10,6 +10,7 @@ import {
   DEFAULT_VIDEO_DRAFT,
   type CardDraft,
   type LogoPrefs,
+  type LogoSlot,
   type StudioMode,
   type VideoDraft,
 } from './types';
@@ -148,21 +149,24 @@ export default function App() {
     });
   }, []);
 
-  const handleLogoFileNameChange = useCallback(
-    (fileName: string | null) => {
-      handleUpdateLogoPrefs({ fileName });
+  const handleLogoSlotFileNameChange = useCallback(
+    (slot: LogoSlot, fileName: string | null) => {
+      handleUpdateLogoPrefs(
+        slot === 'lightBg'
+          ? { lightBgFileName: fileName, fileName }
+          : { darkBgFileName: fileName }
+      );
     },
     [handleUpdateLogoPrefs]
   );
 
   const logo = useLogoAsset({
-    resetToken,
-    onFileNameChange: handleLogoFileNameChange,
+    onSlotFileNameChange: handleLogoSlotFileNameChange,
   });
 
   /**
-   * 15-minute auto-cleanup without lock screen: wipes cardDraft, videoDraft, logo prefs,
-   * and active in-memory image/video/audio/logo assets cleanly.
+   * 15-minute auto-cleanup without lock screen: wipes cardDraft & videoDraft
+   * temporary drafts only. Persistent Dual Logos and Gemini API Key remain saved.
    */
   const performAutoCleanup = useCallback(() => {
     cancelPendingSaves();
@@ -172,10 +176,9 @@ export default function App() {
     touchLastActiveTimestamp(now);
     setCardDraft({ ...DEFAULT_CARD_DRAFT });
     setVideoDraft({ ...DEFAULT_VIDEO_DRAFT });
-    setLogoPrefs({ ...DEFAULT_LOGO_PREFS });
     setDraftStatus('saved');
     setResetToken((prev) => prev + 1);
-    setCleanupNotice('Workspace cleared after 15 minutes of inactivity.');
+    setCleanupNotice('Drafts cleared after 15 minutes of inactivity. Saved logos & API key kept.');
   }, [cancelPendingSaves]);
 
   const checkExpiryAndCleanup = useCallback(() => {
@@ -313,20 +316,24 @@ export default function App() {
     setSavedApiKey('');
   }, []);
 
+  const compactExportLabel = exportState.busy
+    ? exportState.label
+    : exportState.label.replace(/\s+(PNG|Reel)$/i, '');
+
   return (
-    <div className="h-dvh w-full overflow-hidden bg-[#FEFCE8] text-[#1F2937] flex flex-col animate-studio-in">
-      {/* Sticky Pro Editor Top Bar */}
-      <header className="shrink-0 z-30 h-14 bg-[#FFFBEB]/95 backdrop-blur-sm border-b border-[#FDE047] px-3 sm:px-5 flex items-center justify-between gap-3">
+    <div className="h-[100dvh] w-full max-w-full overflow-hidden bg-[#FEFCE8] text-[#1F2937] flex flex-col animate-studio-in">
+      {/* Sticky Pro Editor Top Bar (Zero Clipping on Narrow Mobile & Desktop) */}
+      <header className="shrink-0 z-30 h-14 w-full max-w-full overflow-hidden bg-[#FFFBEB]/95 backdrop-blur-sm border-b border-[#FDE047] px-2.5 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-3">
         {/* Left: Brand */}
-        <div className="flex items-center gap-2 shrink-0 min-w-0">
-          {logo.logoAsset && logoPrefs.visible && (
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
+          {(logo.logoAssets.lightBg || logo.logoAssets.darkBg) && logoPrefs.visible && (
             <img
-              src={logo.logoAsset.activeUrl}
+              src={(logo.logoAssets.lightBg ?? logo.logoAssets.darkBg)?.activeUrl}
               alt="MBT Studio logo"
-              className="w-6 h-6 object-contain rounded shrink-0"
+              className="hidden min-[380px]:block w-5 h-5 sm:w-6 sm:h-6 object-contain rounded shrink-0"
             />
           )}
-          <span className="text-[15px] sm:text-[17px] font-bold tracking-tight text-[#1F2937] whitespace-nowrap">
+          <span className="text-[13px] min-[380px]:text-[15px] sm:text-[17px] font-bold tracking-tight text-[#1F2937] whitespace-nowrap shrink-0">
             MBT Studio
           </span>
         </div>
@@ -334,12 +341,12 @@ export default function App() {
         {/* Center: Instant Card / Reel Toggle */}
         <nav
           aria-label="Studio mode"
-          className="flex items-center gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047] shrink-0"
+          className="flex items-center gap-0.5 sm:gap-1 p-0.5 sm:p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047] shrink-0"
         >
           <button
             type="button"
             onClick={() => setMode('card')}
-            className={`h-7 sm:h-8 px-3 sm:px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] ${
+            className={`h-7 sm:h-8 px-2 min-[380px]:px-2.5 sm:px-4 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] ${
               mode === 'card'
                 ? 'bg-[#1F2937] text-[#FEFCE8]'
                 : 'text-[#4B5563] hover:text-[#1F2937]'
@@ -350,7 +357,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setMode('video')}
-            className={`h-7 sm:h-8 px-3 sm:px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] ${
+            className={`h-7 sm:h-8 px-2 min-[380px]:px-2.5 sm:px-4 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] ${
               mode === 'video'
                 ? 'bg-[#1F2937] text-[#FEFCE8]'
                 : 'text-[#4B5563] hover:text-[#1F2937]'
@@ -361,8 +368,8 @@ export default function App() {
         </nav>
 
         {/* Right: Quiet API + Draft Status + Primary Export */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          <div className="hidden xl:flex items-center gap-2 text-xs text-[#4B5563] whitespace-nowrap">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
+          <div className="hidden xl:flex items-center gap-2 text-xs text-[#4B5563] whitespace-nowrap mr-1">
             <span className="tabular-nums">
               {draftStatus === 'saving' ? 'Saving…' : 'Saved'}
             </span>
@@ -375,7 +382,7 @@ export default function App() {
             onClick={() => setShowSettingsModal(true)}
             aria-label="API Key Settings"
             title={savedApiKey ? 'API Key Connected (click to manage)' : 'Connect Gemini API Key'}
-            className={`h-9 px-2.5 sm:px-3 rounded-lg border inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] ${
+            className={`h-8 sm:h-9 px-2 sm:px-3 rounded-lg border inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] ${
               savedApiKey
                 ? 'border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] hover:bg-[#FEF08A]'
                 : 'border-[#B45309] bg-[#B45309]/10 text-[#92400E] hover:bg-[#B45309]/20'
@@ -390,7 +397,7 @@ export default function App() {
             onClick={handleResetActiveDraft}
             aria-label="Clear active draft"
             title={`Reset ${mode === 'card' ? 'Card 1:1' : 'Reel 9:16'} draft`}
-            className="h-9 w-9 rounded-lg border border-[#FDE047] bg-white/90 text-[#4B5563] inline-flex items-center justify-center transition-colors hover:border-[#EAB308] hover:bg-[#FEF9C3] hover:text-[#1F2937] cursor-pointer shrink-0"
+            className="h-8 w-8 sm:h-9 sm:w-9 rounded-lg border border-[#FDE047] bg-white/90 text-[#4B5563] inline-flex items-center justify-center transition-colors hover:border-[#EAB308] hover:bg-[#FEF9C3] hover:text-[#1F2937] cursor-pointer shrink-0"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
@@ -399,14 +406,15 @@ export default function App() {
             type="button"
             onClick={() => void exportHandlerRef.current?.()}
             disabled={exportState.disabled}
-            className="h-9 px-3 sm:px-4 rounded-lg bg-[#1F2937] hover:bg-[#374151] disabled:opacity-55 disabled:cursor-not-allowed text-[#FEFCE8] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EAB308]"
+            className="h-8 sm:h-9 px-2.5 sm:px-4 rounded-lg bg-[#1F2937] hover:bg-[#374151] disabled:opacity-55 disabled:cursor-not-allowed text-[#FEFCE8] text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EAB308]"
           >
             {exportState.busy ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin text-[#FDE047] shrink-0" />
             ) : (
               <Download className="w-3.5 h-3.5 text-[#FDE047] shrink-0" />
             )}
-            <span>{exportState.label}</span>
+            <span className="sm:hidden">{compactExportLabel}</span>
+            <span className="hidden sm:inline">{exportState.label}</span>
           </button>
         </div>
       </header>
@@ -430,7 +438,7 @@ export default function App() {
       )}
 
       {/* Locked-Height Studio Workspace (Internal Scrolling Only) */}
-      <main className="flex-1 min-h-0 overflow-hidden">
+      <main className="flex-1 min-h-0 min-w-0 w-full overflow-hidden">
         {mode === 'card' ? (
           <CardStudio
             draft={cardDraft}
@@ -439,16 +447,16 @@ export default function App() {
             onLoadCustomFont={handleLoadCustomFont}
             resetToken={resetToken}
             logoPrefs={logoPrefs}
-            logoAsset={logo.logoAsset}
-            logoElement={logo.logoElement}
-            isRemovingLogoBg={logo.isRemovingLogoBg}
+            logoAssets={logo.logoAssets}
+            logoElements={logo.logoElements}
+            removingLogoSlot={logo.removingLogoSlot}
             logoBgProgress={logo.logoBgProgress}
-            logoNote={logo.logoNote}
+            logoNotes={logo.logoNotes}
             onUpdateLogoPrefs={handleUpdateLogoPrefs}
-            onSelectLogoFile={(file) => void logo.selectLogoFile(file)}
+            onSelectLogoFile={(slot, file) => void logo.selectLogoFile(slot, file)}
             onRemoveLogo={logo.clearLogo}
-            onRemoveLogoBackground={() => void logo.removeLogoBackground()}
-            onRestoreOriginalLogo={() => void logo.restoreOriginalLogo()}
+            onRemoveLogoBackground={(slot) => void logo.removeLogoBackground(slot)}
+            onRestoreOriginalLogo={(slot) => void logo.restoreOriginalLogo(slot)}
             onRegisterExport={handleRegisterExport}
             onExportStateChange={handleExportStateChange}
           />
@@ -459,16 +467,16 @@ export default function App() {
             customAdorLoaded={customAdorLoaded}
             resetToken={resetToken}
             logoPrefs={logoPrefs}
-            logoAsset={logo.logoAsset}
-            logoElement={logo.logoElement}
-            isRemovingLogoBg={logo.isRemovingLogoBg}
+            logoAssets={logo.logoAssets}
+            logoElements={logo.logoElements}
+            removingLogoSlot={logo.removingLogoSlot}
             logoBgProgress={logo.logoBgProgress}
-            logoNote={logo.logoNote}
+            logoNotes={logo.logoNotes}
             onUpdateLogoPrefs={handleUpdateLogoPrefs}
-            onSelectLogoFile={(file) => void logo.selectLogoFile(file)}
+            onSelectLogoFile={(slot, file) => void logo.selectLogoFile(slot, file)}
             onRemoveLogo={logo.clearLogo}
-            onRemoveLogoBackground={() => void logo.removeLogoBackground()}
-            onRestoreOriginalLogo={() => void logo.restoreOriginalLogo()}
+            onRemoveLogoBackground={(slot) => void logo.removeLogoBackground(slot)}
+            onRestoreOriginalLogo={(slot) => void logo.restoreOriginalLogo(slot)}
             savedApiKey={savedApiKey}
             onOpenSettings={() => setShowSettingsModal(true)}
             onRegisterExport={handleRegisterExport}

@@ -10,6 +10,7 @@ import {
   type ContrastMode,
   type FontChoice,
   type LogoPrefs,
+  type LogoSelectionMode,
   type MediaKind,
   type MediaPlacement,
   type MediaTransformPrefs,
@@ -46,6 +47,11 @@ const MEDIA_KIND_VALUES: ReadonlySet<string> = new Set<MediaKind>(['image', 'vid
 const CONTRAST_MODE_VALUES: ReadonlySet<string> = new Set<ContrastMode>(['auto', 'dark', 'light']);
 const TINT_MODE_VALUES: ReadonlySet<string> = new Set<BgTintMode>(['dark', 'light']);
 const SHADOW_MODE_VALUES: ReadonlySet<string> = new Set<TextShadowMode>(['none', 'soft']);
+const LOGO_MODE_VALUES: ReadonlySet<string> = new Set<LogoSelectionMode>([
+  'auto',
+  'force-light-logo',
+  'force-dark-logo',
+]);
 const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
 
 function sanitizeWordsPerChunk(value: unknown): WordsPerChunk {
@@ -348,10 +354,17 @@ export function loadLogoPrefs(): LogoPrefs {
 
     return {
       visible: typeof parsed.visible === 'boolean' ? parsed.visible : DEFAULT_LOGO_PREFS.visible,
+      mode: LOGO_MODE_VALUES.has(String(parsed.mode))
+        ? (parsed.mode as LogoSelectionMode)
+        : DEFAULT_LOGO_PREFS.mode,
       scale: clampNumber(parsed.scale, 0.4, 2.2, DEFAULT_LOGO_PREFS.scale),
       padding: clampNumber(parsed.padding, 36, 220, DEFAULT_LOGO_PREFS.padding),
       opacity: clampNumber(parsed.opacity, 0.25, 1.0, DEFAULT_LOGO_PREFS.opacity),
       fileName: typeof parsed.fileName === 'string' ? parsed.fileName : null,
+      lightBgFileName:
+        typeof parsed.lightBgFileName === 'string' ? parsed.lightBgFileName : null,
+      darkBgFileName:
+        typeof parsed.darkBgFileName === 'string' ? parsed.darkBgFileName : null,
     };
   } catch {
     return { ...DEFAULT_LOGO_PREFS };
@@ -362,10 +375,13 @@ export function saveLogoPrefs(prefs: LogoPrefs): void {
   try {
     const sanitized: LogoPrefs = {
       visible: prefs.visible,
+      mode: LOGO_MODE_VALUES.has(prefs.mode) ? prefs.mode : 'auto',
       scale: clampNumber(prefs.scale, 0.4, 2.2, 1.0),
       padding: clampNumber(prefs.padding, 36, 220, 96),
       opacity: clampNumber(prefs.opacity, 0.25, 1.0, 0.95),
       fileName: prefs.fileName,
+      lightBgFileName: prefs.lightBgFileName,
+      darkBgFileName: prefs.darkBgFileName,
     };
     window.localStorage.setItem(LOGO_PREFS_KEY, JSON.stringify(sanitized));
   } catch {
@@ -394,11 +410,15 @@ export function saveGeminiApiKey(key: string): void {
   }
 }
 
+/**
+ * 15-minute inactivity auto-cleanup removes temporary drafts only.
+ * Persistent Dual Logos and the saved Gemini API Key remain safely stored
+ * until the user explicitly clicks Remove/Clear.
+ */
 export function clearAllDrafts(): void {
   try {
     window.localStorage.removeItem(CARD_DRAFT_KEY);
     window.localStorage.removeItem(VIDEO_DRAFT_KEY);
-    window.localStorage.removeItem(LOGO_PREFS_KEY);
     window.localStorage.removeItem(LAST_ACTIVE_KEY);
   } catch {
     // Ignore storage failures.

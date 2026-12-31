@@ -6,6 +6,7 @@ import {
   drawVignetteOverlay,
   resolveContrastStyle,
   sampleBackgroundLuminance,
+  type DualLogoElements,
   type LuminanceReport,
 } from './backgroundEngine';
 import { getCanvasFontFamily } from './fonts';
@@ -333,7 +334,7 @@ export interface ReelRenderParams {
   audioLevel: number;
   customAdorLoaded: boolean;
   mediaElement: DrawableMediaElement | null;
-  logoElement: HTMLImageElement | null;
+  logoElement: HTMLImageElement | DualLogoElements | null;
   logoPrefs: LogoPrefs;
 }
 
@@ -388,7 +389,11 @@ export function drawReelFrame({
     drawVignetteOverlay(ctx, REEL_WIDTH, REEL_HEIGHT, contrast.isDarkBg);
   }
 
-  const progressTop = logoElement && logoPrefs.visible ? 78 : 112;
+  const hasAnyLogo =
+    logoElement instanceof HTMLImageElement
+      ? true
+      : Boolean(logoElement?.lightBg || logoElement?.darkBg);
+  const progressTop = hasAnyLogo && logoPrefs.visible ? 78 : 112;
   if (totalDuration > 0) {
     const progress = Math.min(1, Math.max(0, rawTime / totalDuration));
     ctx.fillStyle = contrast.progressTrack;

@@ -77,8 +77,7 @@ export function MobileDrawerBar({
       {/* Docked Bottom 5-Tab Bar */}
       <nav
         aria-label="Editor controls"
-        className="relative z-40 grid grid-cols-5 border-t border-[#FDE047] bg-[#FFFBEB]/95 backdrop-blur-sm"
-        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+        className="relative z-40 w-full max-w-full overflow-hidden grid grid-cols-5 border-t border-[#FDE047] bg-[#FFFBEB]/95 backdrop-blur-sm pb-[env(safe-area-inset-bottom)]"
       >
         {MOBILE_TABS.map((tab) => {
           const Icon = tab.icon;
@@ -96,16 +95,18 @@ export function MobileDrawerBar({
               type="button"
               onClick={() => onSelectTab(active ? null : tab.id)}
               aria-pressed={active}
-              className={`h-14 flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors cursor-pointer select-none ${
+              className={`h-14 min-w-0 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[10px] min-[380px]:text-[11px] font-medium transition-colors cursor-pointer select-none ${
                 active
                   ? 'text-[#1F2937] bg-[#FEF9C3]'
                   : 'text-[#6B7280] hover:text-[#1F2937]'
               }`}
             >
               <Icon
-                className={`w-[18px] h-[18px] ${active ? 'text-[#854D0E]' : 'text-[#6B7280]'}`}
+                className={`w-[17px] h-[17px] min-[380px]:w-[18px] min-[380px]:h-[18px] shrink-0 ${
+                  active ? 'text-[#854D0E]' : 'text-[#6B7280]'
+                }`}
               />
-              <span className="truncate max-w-full px-1 leading-tight">{label}</span>
+              <span className="truncate max-w-full px-0.5 leading-tight">{label}</span>
             </button>
           );
         })}

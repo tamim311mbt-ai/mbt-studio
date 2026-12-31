@@ -1020,24 +1020,67 @@ function analyzeAndBuildLogoVariants(img: HTMLImageElement): LogoAnalysisCache |
   return entry;
 }
 
+export interface DualLogoElements {
+  lightBg: HTMLImageElement | null;
+  darkBg: HTMLImageElement | null;
+}
+
 /**
- * Draw the top-right logo automatically adapted for dark or light backgrounds:
- * - Monochrome dark logos switch to crisp white (#FFFFFF) on dark corners.
- * - Monochrome light logos switch to crisp ink (#111827) on light corners.
- * - Full-color brand logos stay true to color (with gentle adaptive badge if contrast is poor).
+ * Draw the top-right logo automatically switching between dedicated Light-BG and Dark-BG logos:
+ * - Light top-right corner → logoLightBg (falls back to logoDarkBg if only one is uploaded)
+ * - Dark top-right corner → logoDarkBg (falls back to logoLightBg if only one is uploaded)
+ * - Manual mode ('force-light-logo' / 'force-dark-logo') overrides automatic selection.
+ * - When only one fallback logo is uploaded, monochrome contrast adaptation keeps it legible.
  */
 export function drawAdaptiveTopRightLogo(
   ctx: CanvasRenderingContext2D,
-  logoElement: HTMLImageElement | null,
-  logoPrefs: { visible: boolean; scale: number; padding: number; opacity: number },
+  logoInput: HTMLImageElement | DualLogoElements | null,
+  logoPrefs: {
+    visible: boolean;
+    mode?: 'auto' | 'force-light-logo' | 'force-dark-logo';
+    scale: number;
+    padding: number;
+    opacity: number;
+  },
   canvasWidth: number,
   referenceWidth: number,
   isDarkTopRight: boolean
 ): number {
-  if (!logoElement || !logoPrefs.visible) return 0;
+  if (!logoInput || !logoPrefs.visible) return 0;
 
-  const natW = logoElement.naturalWidth || 0;
-  const natH = logoElement.naturalHeight || 0;
+  let chosenLogo: HTMLImageElement | null = null;
+  let usedExactSlot = false;
+
+  if (logoInput instanceof HTMLImageElement) {
+    chosenLogo = logoInput;
+  } else {
+    const mode = logoPrefs.mode ?? 'auto';
+    const wantDarkBgLogo =
+      mode === 'force-dark-logo'
+        ? true
+        : mode === 'force-light-logo'
+          ? false
+          : isDarkTopRight;
+
+    if (wantDarkBgLogo) {
+      if (logoInput.darkBg) {
+        chosenLogo = logoInput.darkBg;
+        usedExactSlot = Boolean(logoInput.lightBg) || isDarkTopRight;
+      } else {
+        chosenLogo = logoInput.lightBg;
+      }
+    } else if (logoInput.lightBg) {
+      chosenLogo = logoInput.lightBg;
+      usedExactSlot = Boolean(logoInput.darkBg) || !isDarkTopRight;
+    } else {
+      chosenLogo = logoInput.darkBg;
+    }
+  }
+
+  if (!chosenLogo) return 0;
+
+  const natW = chosenLogo.naturalWidth || 0;
+  const natH = chosenLogo.naturalHeight || 0;
   if (natW <= 0 || natH <= 0) return 0;
 
   const unitScale = canvasWidth / referenceWidth;
@@ -1050,32 +1093,34 @@ export function drawAdaptiveTopRightLogo(
   const drawX = canvasWidth - pad - drawW;
   const drawY = pad;
 
-  const analysis = analyzeAndBuildLogoVariants(logoElement);
-  let sourceToDraw: CanvasImageSource = logoElement;
+  let sourceToDraw: CanvasImageSource = chosenLogo;
 
   ctx.save();
   ctx.globalAlpha = Math.min(1, Math.max(0.2, logoPrefs.opacity));
 
-  if (analysis) {
-    const isMonochrome = analysis.avgSat < 0.28;
-    const clashesWithBg =
-      (isDarkTopRight && analysis.avgLum < 0.36) ||
-      (!isDarkTopRight && analysis.avgLum > 0.64);
+  // Only run fallback tint/halo adaptation when user didn't supply the matching dedicated logo
+  if (!usedExactSlot) {
+    const analysis = analyzeAndBuildLogoVariants(chosenLogo);
+    if (analysis) {
+      const isMonochrome = analysis.avgSat < 0.28;
+      const clashesWithBg =
+        (isDarkTopRight && analysis.avgLum < 0.36) ||
+        (!isDarkTopRight && analysis.avgLum > 0.64);
 
-    if (isMonochrome && clashesWithBg) {
-      sourceToDraw = isDarkTopRight ? analysis.lightVariant : analysis.darkVariant;
-    } else if (clashesWithBg) {
-      // Subtle translucent chip behind colorful logo when it clashes with background
-      const chipPad = Math.max(8, 12 * unitScale);
-      const r = chipPad * 1.1;
-      ctx.save();
-      ctx.fillStyle = isDarkTopRight
-        ? 'rgba(255, 255, 255, 0.88)'
-        : 'rgba(17, 24, 39, 0.85)';
-      ctx.beginPath();
-      ctx.roundRect(drawX - chipPad, drawY - chipPad, drawW + chipPad * 2, drawH + chipPad * 2, r);
-      ctx.fill();
-      ctx.restore();
+      if (isMonochrome && clashesWithBg) {
+        sourceToDraw = isDarkTopRight ? analysis.lightVariant : analysis.darkVariant;
+      } else if (clashesWithBg) {
+        const chipPad = Math.max(8, 12 * unitScale);
+        const r = chipPad * 1.1;
+        ctx.save();
+        ctx.fillStyle = isDarkTopRight
+          ? 'rgba(255, 255, 255, 0.88)'
+          : 'rgba(17, 24, 39, 0.85)';
+        ctx.beginPath();
+        ctx.roundRect(drawX - chipPad, drawY - chipPad, drawW + chipPad * 2, drawH + chipPad * 2, r);
+        ctx.fill();
+        ctx.restore();
+      }
     }
   }
 

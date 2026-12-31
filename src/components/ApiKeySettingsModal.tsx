@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Eye, EyeOff, KeyRound, X } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Check, Eye, EyeOff, KeyRound, X } from 'lucide-react';
 
 interface ApiKeySettingsModalProps {
   open: boolean;
@@ -18,12 +18,23 @@ export function ApiKeySettingsModal({
 }: ApiKeySettingsModalProps) {
   const [draftKey, setDraftKey] = useState(savedApiKey);
   const [showKey, setShowKey] = useState(false);
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>(
+    savedApiKey ? 'saved' : 'idle'
+  );
+  const autoSaveTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (open) {
       setDraftKey(savedApiKey);
       setShowKey(false);
+      setSaveState(savedApiKey ? 'saved' : 'idle');
     }
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
   }, [open, savedApiKey]);
 
   useEffect(() => {
@@ -39,10 +50,40 @@ export function ApiKeySettingsModal({
 
   if (!open) return null;
 
+  const handleKeyInput = (nextRaw: string) => {
+    setDraftKey(nextRaw);
+    const trimmed = nextRaw.trim();
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+    setSaveState(trimmed ? 'saving' : 'idle');
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      onSaveKey(trimmed);
+      setSaveState(trimmed ? 'saved' : 'idle');
+      autoSaveTimerRef.current = null;
+    }, 300);
+  };
+
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    onSaveKey(draftKey.trim());
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    const trimmed = draftKey.trim();
+    onSaveKey(trimmed);
+    setSaveState(trimmed ? 'saved' : 'idle');
     onClose();
+  };
+
+  const handleClearKey = () => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    onRemoveKey();
+    setDraftKey('');
+    setSaveState('idle');
   };
 
   return (
@@ -67,7 +108,7 @@ export function ApiKeySettingsModal({
                 API Key Settings
               </h2>
               <p className="text-xs text-[#4B5563]">
-                Required for Reel auto-voiceover &amp; subtitles
+                Auto-saved for Reel voiceover &amp; captions
               </p>
             </div>
           </div>
@@ -84,18 +125,31 @@ export function ApiKeySettingsModal({
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-2">
-            <label
-              htmlFor="mbt-gemini-api-key"
-              className="text-xs font-semibold text-[#1F2937] block"
-            >
-              Gemini API Key
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="mbt-gemini-api-key"
+                className="text-xs font-semibold text-[#1F2937]"
+              >
+                Gemini API Key
+              </label>
+
+              {saveState === 'saved' && draftKey.trim() && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-300 text-[11px] font-semibold text-emerald-800">
+                  <Check className="w-3 h-3" />
+                  <span>Saved ✓</span>
+                </span>
+              )}
+              {saveState === 'saving' && (
+                <span className="text-[11px] font-medium text-[#854D0E]">Saving…</span>
+              )}
+            </div>
+
             <div className="flex items-center h-11 px-3 gap-2 rounded-xl border border-[#EAB308] bg-white focus-within:ring-2 focus-within:ring-[#EAB308]/40">
               <input
                 id="mbt-gemini-api-key"
                 type={showKey ? 'text' : 'password'}
                 value={draftKey}
-                onChange={(e) => setDraftKey(e.target.value)}
+                onChange={(e) => handleKeyInput(e.target.value)}
                 placeholder="Enter your Gemini API key..."
                 autoComplete="off"
                 spellCheck={false}
@@ -111,41 +165,30 @@ export function ApiKeySettingsModal({
               </button>
             </div>
             <p className="text-xs text-[#4B5563] leading-relaxed">
-              Stored strictly in your browser&apos;s local storage and sent directly to the
-              Gemini API when you generate Charon voiceover audio and timed Bengali
-              subtitles.
+              Automatically saved in your browser&apos;s local storage and preserved across
+              15-minute draft cleanups. Only removed when you click Clear Key.
             </p>
           </div>
 
           <div className="flex items-center justify-between gap-3 pt-3 border-t border-[#FDE047]">
             <div>
-              {savedApiKey && (
+              {(savedApiKey || draftKey.trim()) && (
                 <button
                   type="button"
-                  onClick={() => {
-                    onRemoveKey();
-                    setDraftKey('');
-                  }}
+                  onClick={handleClearKey}
                   className="text-xs font-semibold text-red-700 hover:text-red-800 cursor-pointer whitespace-nowrap"
                 >
-                  Remove Key
+                  Clear Key
                 </button>
               )}
             </div>
 
             <div className="flex items-center gap-2">
               <button
-                type="button"
-                onClick={onClose}
-                className="h-9 px-3.5 rounded-lg border border-[#FDE047] bg-white hover:bg-[#FEF9C3] text-xs font-medium text-[#1F2937] cursor-pointer whitespace-nowrap"
-              >
-                Cancel
-              </button>
-              <button
                 type="submit"
                 className="h-9 px-4 rounded-lg bg-[#1F2937] hover:bg-[#374151] text-xs font-semibold text-[#FEFCE8] cursor-pointer whitespace-nowrap"
               >
-                Save Key
+                Done
               </button>
             </div>
           </div>

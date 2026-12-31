@@ -7,6 +7,7 @@ import {
   drawVignetteOverlay,
   resolveContrastStyle,
   sampleBackgroundLuminance,
+  type DualLogoElements,
 } from './backgroundEngine';
 import { getCanvasFontFamily, waitForFontsReady } from './fonts';
 import {
@@ -195,7 +196,7 @@ function wrapParagraphWithIsolatedPills(
 
 export interface CardRenderExtras {
   mediaElement?: DrawableMediaElement | null;
-  logoElement?: HTMLImageElement | null;
+  logoElement?: HTMLImageElement | DualLogoElements | null;
   logoPrefs?: LogoPrefs | null;
 }
 

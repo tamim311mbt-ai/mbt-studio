@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import type { ExportControlState } from '../App';
 import { useCanvasMediaGestures } from '../hooks/useCanvasMediaGestures';
-import type { ActiveLogoAsset } from '../hooks/useLogoAsset';
+import type { DualLogoAssets, DualLogoElements } from '../hooks/useLogoAsset';
 import { useMediaAsset } from '../hooks/useMediaAsset';
 import type {
   AlignChoice,
@@ -29,6 +29,7 @@ import type {
   CardDraft,
   FontChoice,
   LogoPrefs,
+  LogoSlot,
   MediaTransformPrefs,
   SurfaceChoice,
 } from '../types';
@@ -52,16 +53,16 @@ interface CardStudioProps {
   onLoadCustomFont: (file: File) => Promise<boolean>;
   resetToken: number;
   logoPrefs: LogoPrefs;
-  logoAsset: ActiveLogoAsset | null;
-  logoElement: HTMLImageElement | null;
-  isRemovingLogoBg: boolean;
+  logoAssets: DualLogoAssets;
+  logoElements: DualLogoElements;
+  removingLogoSlot: LogoSlot | null;
   logoBgProgress: BgRemovalProgress | null;
-  logoNote: string | null;
+  logoNotes: Record<LogoSlot, string | null>;
   onUpdateLogoPrefs: (patch: Partial<LogoPrefs>) => void;
-  onSelectLogoFile: (file: File) => void;
-  onRemoveLogo: () => void;
-  onRemoveLogoBackground: () => void;
-  onRestoreOriginalLogo: () => void;
+  onSelectLogoFile: (slot: LogoSlot, file: File) => void;
+  onRemoveLogo: (slot: LogoSlot) => void;
+  onRemoveLogoBackground: (slot: LogoSlot) => void;
+  onRestoreOriginalLogo: (slot: LogoSlot) => void;
   onRegisterExport: (fn: (() => void | Promise<void>) | null) => void;
   onExportStateChange: (state: ExportControlState) => void;
 }
@@ -83,11 +84,11 @@ export function CardStudio({
   onLoadCustomFont,
   resetToken,
   logoPrefs,
-  logoAsset,
-  logoElement,
-  isRemovingLogoBg,
+  logoAssets,
+  logoElements,
+  removingLogoSlot,
   logoBgProgress,
-  logoNote,
+  logoNotes,
   onUpdateLogoPrefs,
   onSelectLogoFile,
   onRemoveLogo,
@@ -197,7 +198,7 @@ export function CardStudio({
         customAdorLoaded,
         {
           mediaElement: media.mediaElement,
-          logoElement,
+          logoElement: logoElements,
           logoPrefs: logoPrefsRef.current,
         }
       );
@@ -214,7 +215,7 @@ export function CardStudio({
       active = false;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [draft, customAdorLoaded, fontVersion, media.mediaElement, logoElement, logoPrefs]);
+  }, [draft, customAdorLoaded, fontVersion, media.mediaElement, logoElements, logoPrefs]);
 
   const handleToggleHighlight = () => {
     const el = textareaRef.current;
@@ -366,7 +367,7 @@ export function CardStudio({
 
       const blob = await exportCardToPngBlob(draftRef.current, customAdorLoaded, {
         mediaElement: media.mediaElement,
-        logoElement,
+        logoElement: logoElements,
         logoPrefs: logoPrefsRef.current,
       });
 
@@ -390,7 +391,7 @@ export function CardStudio({
     } finally {
       setIsExporting(false);
     }
-  }, [customAdorLoaded, isExporting, logoElement, media.mediaElement, showFeedback]);
+  }, [customAdorLoaded, isExporting, logoElements, media.mediaElement, showFeedback]);
 
   const handleDownloadCardAgain = useCallback(() => {
     if (!lastExportedCard) return;
@@ -418,7 +419,7 @@ export function CardStudio({
     try {
       const blob = await exportCardToPngBlob(draftRef.current, customAdorLoaded, {
         mediaElement: media.mediaElement,
-        logoElement,
+        logoElement: logoElements,
         logoPrefs: logoPrefsRef.current,
       });
       const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
@@ -433,7 +434,7 @@ export function CardStudio({
     } finally {
       setIsExporting(false);
     }
-  }, [customAdorLoaded, isExporting, logoElement, media.mediaElement, showFeedback]);
+  }, [customAdorLoaded, isExporting, logoElements, media.mediaElement, showFeedback]);
 
   useEffect(() => {
     onRegisterExport(handleDownload);
@@ -712,10 +713,10 @@ export function CardStudio({
     <div className="space-y-5">
       <LogoSetupPanel
         prefs={logoPrefs}
-        asset={logoAsset}
-        isRemovingBg={isRemovingLogoBg}
+        assets={logoAssets}
+        removingSlot={removingLogoSlot}
         bgProgress={logoBgProgress}
-        note={logoNote}
+        notes={logoNotes}
         onUpdatePrefs={onUpdateLogoPrefs}
         onSelectFile={onSelectLogoFile}
         onRemoveLogo={onRemoveLogo}
@@ -743,7 +744,7 @@ export function CardStudio({
   };
 
   return (
-    <section className="h-full w-full min-h-0 flex flex-col lg:grid lg:grid-cols-[minmax(300px,340px)_minmax(0,1fr)_minmax(300px,340px)] xl:grid-cols-[360px_minmax(0,1fr)_360px] overflow-hidden">
+    <section className="h-full w-full max-w-full min-h-0 min-w-0 flex flex-col lg:grid lg:grid-cols-[minmax(260px,320px)_minmax(0,1fr)_minmax(280px,340px)] xl:grid-cols-[minmax(280px,340px)_minmax(0,1fr)_minmax(300px,360px)] overflow-hidden">
       {/* Shared hidden file inputs */}
       <input
         ref={textFileInputRef}
@@ -761,20 +762,20 @@ export function CardStudio({
       />
 
       {/* Desktop Left Dock: Caption Text & Highlights */}
-      <aside className="hidden lg:flex lg:flex-col min-h-0 overflow-y-auto overscroll-contain border-r border-[#FDE047] bg-[#FFFBEB]/85 p-5 space-y-5">
+      <aside className="hidden lg:flex lg:flex-col min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain border-r border-[#FDE047] bg-[#FFFBEB]/85 p-5 space-y-5">
         {scriptSection}
         <hr className="border-[#FDE047]/80" />
         {highlightSection}
       </aside>
 
       {/* Center Live 1:1 Stage (Desktop Center Column & Mobile Pinned Preview) */}
-      <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 py-3 lg:py-5 overflow-hidden bg-[#FEFCE8]">
-        <div className="flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden [container-type:size]">
+      <div className="flex-1 min-h-0 min-w-0 w-full flex flex-col items-center justify-center px-3 sm:px-5 py-2 sm:py-3 lg:py-5 overflow-hidden bg-[#FEFCE8]">
+        <div className="flex-1 min-h-0 min-w-0 w-full flex items-center justify-center p-1 sm:p-1.5 overflow-hidden [container-type:size]">
           <div
             onDragOver={handleCanvasDragOver}
             onDragLeave={() => setIsCanvasDropActive(false)}
             onDrop={handleCanvasDrop}
-            className={`w-[min(100cqw,100cqh)] h-[min(100cqw,100cqh)] rounded-2xl overflow-hidden transition-all shadow-[0_14px_38px_-18px_rgba(133,77,14,0.28)] ${
+            className={`aspect-square max-w-full max-h-full w-[min(calc(100cqw-10px),calc(100cqh-10px))] h-[min(calc(100cqw-10px),calc(100cqh-10px))] rounded-2xl overflow-hidden transition-all shadow-[0_14px_38px_-18px_rgba(133,77,14,0.28)] ${
               isCanvasDropActive
                 ? 'border-2 border-[#854D0E] ring-4 ring-[#FDE047]/60'
                 : 'border border-[#EAB308]/80'
@@ -794,9 +795,9 @@ export function CardStudio({
         </div>
 
         {/* Compact Stage Meta & Quick Actions */}
-        <div className="shrink-0 w-full max-w-[440px] mt-3 space-y-2">
-          <div className="flex items-center justify-between gap-3 text-xs text-[#4B5563]">
-            <span className="tabular-nums">2048 × 2048 px · PNG</span>
+        <div className="shrink-0 w-full max-w-[440px] mt-2 space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-[#4B5563]">
+            <span className="tabular-nums shrink-0">2048 × 2048 · PNG</span>
             {feedback ? (
               <span className="text-[#854D0E] font-medium truncate">{feedback}</span>
             ) : (
@@ -830,7 +831,7 @@ export function CardStudio({
       </div>
 
       {/* Desktop Right Inspector: Typography, Surface, Logo & Media */}
-      <aside className="hidden lg:flex lg:flex-col min-h-0 overflow-y-auto overscroll-contain border-l border-[#FDE047] bg-[#FFFBEB]/85 p-5 space-y-5">
+      <aside className="hidden lg:flex lg:flex-col min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain border-l border-[#FDE047] bg-[#FFFBEB]/85 p-5 space-y-5">
         {fontAndSurfaceSection}
         <hr className="border-[#FDE047]/80" />
         {layoutSection}
