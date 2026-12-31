@@ -1,5 +1,3 @@
-import { SAMPLE_BENGALI_SCRIPTS } from './data/sampleScripts';
-
 export type FontChoice = 'ador' | 'hind';
 export type FontWeightChoice = 'regular' | 'bold';
 export type SurfaceChoice = 'soft' | 'cream' | 'white' | 'dark';
@@ -24,6 +22,17 @@ export type MotionPreset =
 export type MotionMode = 'auto' | 'manual';
 export type EntryDirection = 'left' | 'right' | 'bottom' | 'scale';
 export type WordsPerChunk = 'auto' | 1 | 2 | 3 | 4 | 5 | 6;
+export type VoiceId = 'Charon' | 'Fenrir' | 'Orus' | 'Puck' | 'Kore' | 'Aoede';
+export type VoiceStyleChoice = 'documentary' | 'calm' | 'energetic';
+
+export interface VoiceLockConfig {
+  voiceId: VoiceId;
+  languageCode: 'bn-BD';
+  voiceStyle: VoiceStyleChoice;
+  speakingRate: number;
+  stylePrompt: string;
+  temperature: number;
+}
 
 export interface MediaTransformPrefs {
   mediaScale: number; // 0.25 to 3.0
@@ -64,6 +73,9 @@ export interface CardDraft extends MediaTransformPrefs, BackgroundPrefs {
 export interface VideoDraft extends MediaTransformPrefs, BackgroundPrefs {
   scriptText: string;
   subtitleText: string;
+  voiceId: VoiceId;
+  voiceStyle: VoiceStyleChoice;
+  speakingRate: number; // 0.85 to 1.15
   syncOffsetMs: number; // -5000 to +5000 ms
   bassBoostDb: number; // 0 to 12 dB (120 Hz lowshelf)
   font: FontChoice;
@@ -158,6 +170,28 @@ export const MOTION_PRESET_OPTIONS: Array<{
   { value: 'driftExit', label: 'Drift Exit', description: 'Soft decelerated drift motion' },
 ];
 
+export const VOICE_OPTIONS: Array<{
+  id: VoiceId;
+  label: string;
+  tag: string;
+}> = [
+  { id: 'Charon', label: 'Charon', tag: 'Deep Male · Documentary' },
+  { id: 'Fenrir', label: 'Fenrir', tag: 'Bold Male · Resonant' },
+  { id: 'Orus', label: 'Orus', tag: 'Crisp Male · Analytical' },
+  { id: 'Puck', label: 'Puck', tag: 'Warm Male · Conversational' },
+  { id: 'Kore', label: 'Kore', tag: 'Calm Female · Narrator' },
+  { id: 'Aoede', label: 'Aoede', tag: 'Warm Female · Storytelling' },
+];
+
+export const VOICE_STYLE_OPTIONS: Array<{
+  id: VoiceStyleChoice;
+  label: string;
+}> = [
+  { id: 'documentary', label: 'Documentary' },
+  { id: 'calm', label: 'Calm' },
+  { id: 'energetic', label: 'Energetic' },
+];
+
 export const DEFAULT_MEDIA_PREFS: MediaTransformPrefs = {
   mediaScale: 1.0,
   mediaOffsetX: 0,
@@ -197,26 +231,11 @@ export const DEFAULT_CARD_DRAFT: CardDraft = {
 };
 
 export const DEFAULT_VIDEO_DRAFT: VideoDraft = {
-  scriptText: SAMPLE_BENGALI_SCRIPTS[0].content,
-  subtitleText: `1
-00:00:00,000 --> 00:00:02,800
-কিছু মুহূর্ত ==চিরদিন== মনে থেকে যায়
-
-2
-00:00:02,800 --> 00:00:03,400
-...
-
-3
-00:00:03,400 --> 00:00:06,200
-ছোট ছোট *ভালোবাসায়* গড়ে ওঠে সুন্দর জীবন
-
-4
-00:00:06,200 --> 00:00:06,700
-।
-
-5
-00:00:06,700 --> 00:00:09,600
-Every quiet step carries ==meaning== forward`,
+  scriptText: '',
+  subtitleText: '',
+  voiceId: 'Charon',
+  voiceStyle: 'documentary',
+  speakingRate: 1.0,
   syncOffsetMs: 0,
   bassBoostDb: 0,
   font: 'ador',
@@ -259,6 +278,7 @@ export interface StudioGenerationResponse {
   srt: string;
   ttsModel: string;
   captionModel: string;
+  voiceId?: VoiceId;
 }
 
 export type GenerationJobState = 'synthesizing' | 'aligning' | 'completed' | 'failed';

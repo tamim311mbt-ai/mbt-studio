@@ -13,6 +13,7 @@ import {
   FileText,
   KeyRound,
   Loader2,
+  Lock,
   Mic,
   MicOff,
   Pause,
@@ -34,6 +35,8 @@ import type { DualLogoAssets, DualLogoElements } from '../hooks/useLogoAsset';
 import { useMediaAsset } from '../hooks/useMediaAsset';
 import {
   MOTION_PRESET_OPTIONS,
+  VOICE_OPTIONS,
+  VOICE_STYLE_OPTIONS,
   type BackgroundPrefs,
   type FontChoice,
   type FontWeightChoice,
@@ -45,6 +48,8 @@ import {
   type StudioGenerationResponse,
   type SurfaceChoice,
   type VideoDraft,
+  type VoiceId,
+  type VoiceStyleChoice,
   type WordsPerChunk,
 } from '../types';
 import { runAutoHighlight } from '../utils/autoHighlight';
@@ -313,7 +318,7 @@ export function ReelStudio({
   }, [draft.scriptText]);
 
   const cueEndDuration = useMemo(() => {
-    if (cues.length === 0) return 6;
+    if (cues.length === 0) return 0;
     return cues[cues.length - 1].endSec + 0.6;
   }, [cues]);
 
@@ -363,6 +368,8 @@ export function ReelStudio({
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
+      audioRef.current.removeAttribute('src');
+      audioRef.current.load();
     }
     setAudioUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
@@ -631,22 +638,38 @@ export function ReelStudio({
       return;
     }
 
-    setIsGenerating(true);
-    setGenerationProgress('Synthesizing Charon voiceover...');
-    setGenerationError(null);
+    // Capture and freeze the selected voice identity & delivery settings once before chunking.
+    const lockedVoiceSelection = Object.freeze({
+      voiceId: draftRef.current.voiceId,
+      voiceStyle: draftRef.current.voiceStyle,
+      speakingRate: draftRef.current.speakingRate,
+    });
 
-    if (audioRef.current) {
-      audioRef.current.pause();
-    }
-    setIsPlaying(false);
-    setCurrentTime(0);
-    virtualElapsedRef.current = 0;
+    // Immediately clear all previous timed cues, subtitle text, audio buffer,
+    // waveform, and skipped counters before starting the new generation request.
+    clearGeneratedAudio();
+    const clearedDraft: VideoDraft = { ...draftRef.current, subtitleText: '' };
+    draftRef.current = clearedDraft;
+    onChange(clearedDraft);
+    stateRef.current = {
+      ...stateRef.current,
+      draft: clearedDraft,
+      bursts: [],
+      totalDuration: 0,
+      isPlaying: false,
+      audioUrl: null,
+    };
+
+    setIsGenerating(true);
+    setGenerationProgress(`Locked voice: ${lockedVoiceSelection.voiceId} · Synthesizing...`);
+    setGenerationError(null);
 
     try {
       const result = await generateVoiceAndCaptionsInBrowser(
         trimmedScript,
         trimmedKey,
-        setGenerationProgress
+        setGenerationProgress,
+        lockedVoiceSelection
       );
 
       const wavBlob = base64ToBlob(result.audioBase64, result.mimeType || 'audio/wav');
@@ -749,6 +772,7 @@ export function ReelStudio({
 
   const handleTogglePlay = async () => {
     if (isRecording) return;
+    if (!audioUrl && totalDuration <= 0) return;
 
     if (audioUrl && audioRef.current) {
       const graph = ensureAudioGraph();
@@ -807,6 +831,15 @@ export function ReelStudio({
 
   const handleStartRecording = useCallback(async () => {
     if (isRecording || !canvasRef.current) return;
+
+    if (totalDuration <= 0 && !audioUrl && bursts.length === 0) {
+      setExportModalOpen(true);
+      setExportPhase('error');
+      setExportStatusLabel('ভয়েস ও ক্যাপশন নেই');
+      setExportError('রিল এক্সপোর্ট করার আগে আপনার স্ক্রিপ্ট থেকে ভয়েস ও ক্যাপশন তৈরি করুন।');
+      showFeedback('Generate voiceover and captions first');
+      return;
+    }
 
     if (typeof MediaRecorder === 'undefined') {
       setExportModalOpen(true);
@@ -1082,6 +1115,72 @@ export function ReelStudio({
         </div>
       )}
 
+      {/* Locked Single-Speaker Voice Identity & Pace */}
+      <div className="rounded-xl border border-[#FDE047] bg-[#FEF9C3]/65 p-2.5 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-[#1F2937] inline-flex items-center gap-1">
+            <Lock className="w-3 h-3 text-[#854D0E]" />
+            <span>Voice Identity</span>
+          </span>
+          <span className="text-[10px] font-medium text-[#713F12] whitespace-nowrap">
+            {isGenerating ? `Locked: ${draft.voiceId}` : 'Single-Speaker Lock'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <select
+            aria-label="Voice speaker"
+            value={draft.voiceId}
+            disabled={isGenerating || isRecording}
+            onChange={(e) => updateField('voiceId', e.target.value as VoiceId)}
+            className="h-8 w-full min-w-0 rounded-lg border border-[#EAB308]/80 bg-white px-2 text-xs font-medium text-[#1F2937] focus:outline-none focus:border-[#854D0E] disabled:opacity-60 cursor-pointer"
+          >
+            {VOICE_OPTIONS.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.label} ({v.tag})
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Voice style"
+            value={draft.voiceStyle}
+            disabled={isGenerating || isRecording}
+            onChange={(e) => updateField('voiceStyle', e.target.value as VoiceStyleChoice)}
+            className="h-8 w-full min-w-0 rounded-lg border border-[#EAB308]/80 bg-white px-2 text-xs font-medium text-[#1F2937] focus:outline-none focus:border-[#854D0E] disabled:opacity-60 cursor-pointer"
+          >
+            {VOICE_STYLE_OPTIONS.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <label
+            htmlFor="reel-voice-rate"
+            className="text-[11px] font-medium text-[#4B5563] whitespace-nowrap"
+          >
+            Pace
+          </label>
+          <input
+            id="reel-voice-rate"
+            type="range"
+            min={0.85}
+            max={1.15}
+            step={0.05}
+            value={draft.speakingRate}
+            disabled={isGenerating || isRecording}
+            onChange={(e) => updateField('speakingRate', Number(e.target.value))}
+            className="studio-slider flex-1 disabled:opacity-60"
+          />
+          <span className="font-mono text-[11px] text-[#713F12] tabular-nums whitespace-nowrap">
+            {draft.speakingRate.toFixed(2)}x
+          </span>
+        </div>
+      </div>
+
       <button
         type="button"
         onClick={() => void handleGenerateVoiceover()}
@@ -1109,7 +1208,8 @@ export function ReelStudio({
         <div className="space-y-3 rounded-xl border border-[#FDE047] bg-white/80 p-3">
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="font-semibold text-[#1F2937] tabular-nums">
-              Voiceover · {formatShortClock(voiceResult.durationMs)}
+              Voiceover ({voiceResult.voiceId ?? draft.voiceId}) ·{' '}
+              {formatShortClock(voiceResult.durationMs)}
             </span>
             <div className="flex items-center gap-1">
               <button
@@ -1199,8 +1299,9 @@ export function ReelStudio({
         </div>
       ) : (
         <p className="text-xs text-[#713F12]/80">
-          Generate a voiceover from your script to unlock waveform scrubbing, MP3/SRT download, and
-          120 Hz bass boost.
+          {isGenerating
+            ? 'Previous captions cleared. Generating new voiceover and timed cues...'
+            : 'Generate a voiceover from your script to unlock waveform scrubbing, MP3/SRT download, and 120 Hz bass boost.'}
         </p>
       )}
 
@@ -1629,7 +1730,7 @@ export function ReelStudio({
             step={0.05}
             value={Math.min(currentTime, totalDuration)}
             onChange={(e) => handleSeek(Number(e.target.value))}
-            disabled={isRecording}
+            disabled={isRecording || totalDuration <= 0}
             aria-label="Seek timeline"
             className="studio-slider"
           />
@@ -1638,7 +1739,7 @@ export function ReelStudio({
             <button
               type="button"
               onClick={() => void handleTogglePlay()}
-              disabled={isRecording}
+              disabled={isRecording || totalDuration <= 0}
               className="h-9 px-3.5 rounded-xl bg-[#1F2937] text-[#FEFCE8] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#374151] disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -1647,7 +1748,7 @@ export function ReelStudio({
             <button
               type="button"
               onClick={() => handleSeek(currentTime - 5)}
-              disabled={isRecording}
+              disabled={isRecording || totalDuration <= 0}
               aria-label="Rewind 5 seconds"
               className="h-9 w-9 rounded-xl border border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] inline-flex items-center justify-center hover:bg-[#FEF08A] disabled:opacity-50 cursor-pointer shrink-0"
             >
@@ -1656,7 +1757,7 @@ export function ReelStudio({
             <button
               type="button"
               onClick={() => handleSeek(currentTime + 5)}
-              disabled={isRecording}
+              disabled={isRecording || totalDuration <= 0}
               aria-label="Forward 5 seconds"
               className="h-9 w-9 rounded-xl border border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] inline-flex items-center justify-center hover:bg-[#FEF08A] disabled:opacity-50 cursor-pointer shrink-0"
             >

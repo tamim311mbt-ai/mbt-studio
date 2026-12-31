@@ -1,4 +1,10 @@
-import type { AlignedSubtitleCue, StudioGenerationResponse } from '../types';
+import type {
+  AlignedSubtitleCue,
+  StudioGenerationResponse,
+  VoiceId,
+  VoiceLockConfig,
+  VoiceStyleChoice,
+} from '../types';
 import {
   analyzeFloatSamples,
   decodeAudioBlobWithWebAudio,
@@ -15,10 +21,86 @@ import {
 const TTS_MODEL = 'gemini-2.5-flash-preview-tts';
 const PRIMARY_SRT_MODEL = 'gemini-2.5-flash';
 const FALLBACK_SRT_MODEL = 'gemini-3.5-flash-lite';
-const CHARON_VOICE_NAME = 'Charon';
-const CHARON_LANGUAGE_CODE = 'bn-BD';
-const CHARON_STYLE_PROMPT_PREFIX =
-  'Speak in pure, authentic Bangladeshi Standard Bengali (প্রমিত বাংলা) with a natural Dhaka pronunciation. Strictly avoid any Kolkata/West Bengal accent, Indian Bengali intonation, or Western/English phonetic accent. Pronounce every Bengali vowel, consonant, and conjunct (যুক্তবর্ণ) clearly and natively like an educated Bangladeshi documentary host. Use a deep bass male voice, speaking like a serious, analytical, investigative documentary narrator (like Decode Bangla) with measured, authoritative pacing and deliberate pauses at dari (।), commas, and paragraph breaks:\n\n';
+const DEFAULT_VOICE_ID: VoiceId = 'Charon';
+const LOCKED_LANGUAGE_CODE = 'bn-BD' as const;
+const LOCKED_TTS_TEMPERATURE = 0.15;
+const ALLOWED_VOICE_IDS: ReadonlySet<VoiceId> = new Set<VoiceId>([
+  'Charon',
+  'Fenrir',
+  'Orus',
+  'Puck',
+  'Kore',
+  'Aoede',
+]);
+
+export interface VoiceSelectionOptions {
+  voiceId?: VoiceId;
+  voiceStyle?: VoiceStyleChoice;
+  speakingRate?: number;
+}
+
+function buildLockedStylePrompt(
+  voiceId: VoiceId,
+  voiceStyle: VoiceStyleChoice,
+  speakingRate: number
+): string {
+  const isFemale = voiceId === 'Kore' || voiceId === 'Aoede';
+  const voiceTimbre = isFemale
+    ? 'Use a steady, clear female narrator voice with consistent vocal pitch and warm resonance.'
+    : 'Use a steady, deep male narrator voice with consistent vocal pitch and resonant bass.';
+
+  const styleLine =
+    voiceStyle === 'calm'
+      ? 'Deliver in a calm, reflective, composed documentary tone with gentle, unhurried phrasing.'
+      : voiceStyle === 'energetic'
+        ? 'Deliver in an engaging, crisp, confident documentary host tone with clear emphasis on key words.'
+        : 'Deliver like a serious, analytical, investigative Bangladeshi documentary narrator (like Decode Bangla) with measured, authoritative phrasing.';
+
+  let paceLine = 'Maintain a steady, natural 1.0x narration pace with deliberate pauses at dari (।), commas, and paragraph breaks.';
+  if (speakingRate <= 0.92) {
+    paceLine = `Speak at a slower, deliberate ${speakingRate.toFixed(2)}x pace with unhurried articulation and clear pauses at dari (।), commas, and paragraph breaks.`;
+  } else if (speakingRate >= 1.08) {
+    paceLine = `Speak at a brisk, tight ${speakingRate.toFixed(2)}x pace while keeping every word crisp and pauses natural at dari (।) and commas.`;
+  }
+
+  return (
+    `Speak in pure, authentic Bangladeshi Standard Bengali (প্রমিত বাংলা) with a natural Dhaka pronunciation. ` +
+    `Strictly avoid any Kolkata/West Bengal accent, Indian Bengali intonation, or Western/English phonetic accent. ` +
+    `Pronounce every Bengali vowel, consonant, and conjunct (যুক্তবর্ণ) clearly and natively. ` +
+    `${voiceTimbre} ${styleLine} ${paceLine} ` +
+    `Keep the exact same speaker voice identity, pitch register, and delivery energy throughout:\n\n`
+  );
+}
+
+/**
+ * Capture and freeze the selected voiceId and delivery settings once before
+ * chunked synthesis begins so every chunk uses identical voice parameters.
+ */
+export function createLockedVoiceConfig(
+  options?: VoiceSelectionOptions
+): Readonly<VoiceLockConfig> {
+  const rawVoice = options?.voiceId ?? DEFAULT_VOICE_ID;
+  const voiceId: VoiceId = ALLOWED_VOICE_IDS.has(rawVoice) ? rawVoice : DEFAULT_VOICE_ID;
+  const voiceStyle: VoiceStyleChoice =
+    options?.voiceStyle === 'calm' ||
+    options?.voiceStyle === 'energetic' ||
+    options?.voiceStyle === 'documentary'
+      ? options.voiceStyle
+      : 'documentary';
+  const rawRate = options?.speakingRate ?? 1.0;
+  const speakingRate = Number.isFinite(rawRate)
+    ? Math.min(1.15, Math.max(0.85, Math.round(rawRate * 100) / 100))
+    : 1.0;
+
+  return Object.freeze({
+    voiceId,
+    languageCode: LOCKED_LANGUAGE_CODE,
+    voiceStyle,
+    speakingRate,
+    stylePrompt: buildLockedStylePrompt(voiceId, voiceStyle, speakingRate),
+    temperature: LOCKED_TTS_TEMPERATURE,
+  });
+}
 
 const INTER_CHUNK_PAUSE_MS = 260;
 const SINGLE_CHUNK_MAX_WORDS = 95;
@@ -474,6 +556,25 @@ function normalizeChunkPcmToCanonical(
   return out;
 }
 
+function applyChunkEdgeFade(pcm: Int16Array, sampleRate: number, channels: number): void {
+  const frames = Math.floor(pcm.length / Math.max(1, channels));
+  const fadeFrames = Math.min(Math.floor(frames / 4), Math.round(sampleRate * 0.012));
+  if (fadeFrames <= 1) return;
+
+  for (let i = 0; i < fadeFrames; i++) {
+    const gainIn = i / fadeFrames;
+    const gainOut = i / fadeFrames;
+    const endFrame = frames - 1 - i;
+
+    for (let ch = 0; ch < channels; ch++) {
+      const inIdx = i * channels + ch;
+      const outIdx = endFrame * channels + ch;
+      pcm[inIdx] = Math.round(pcm[inIdx] * gainIn);
+      pcm[outIdx] = Math.round(pcm[outIdx] * gainOut);
+    }
+  }
+}
+
 function int16ToMonoFloat32(pcm: Int16Array, channels: number): Float32Array {
   const frames = Math.floor(pcm.length / Math.max(1, channels));
   const mono = new Float32Array(frames);
@@ -582,20 +683,27 @@ async function callGeminiRest(
 async function synthesizeTtsChunkBrowser(
   text: string,
   apiKey: string,
+  lockedVoice: Readonly<VoiceLockConfig>,
   onProgress?: (message: string) => void
 ): Promise<ParsedPcm> {
+  if (!ALLOWED_VOICE_IDS.has(lockedVoice.voiceId)) {
+    throw new Error(`Invalid locked voice identity "${lockedVoice.voiceId}".`);
+  }
+
+  // Always send the exact same locked voiceName and generation settings across retries & chunks.
   const data = await callGeminiRest(
     TTS_MODEL,
     apiKey,
     {
-      contents: [{ parts: [{ text: `${CHARON_STYLE_PROMPT_PREFIX}${text}` }] }],
+      contents: [{ parts: [{ text: `${lockedVoice.stylePrompt}${text}` }] }],
       generationConfig: {
         responseModalities: ['AUDIO'],
+        temperature: lockedVoice.temperature,
         speechConfig: {
-          languageCode: CHARON_LANGUAGE_CODE,
+          languageCode: lockedVoice.languageCode,
           voiceConfig: {
             prebuiltVoiceConfig: {
-              voiceName: CHARON_VOICE_NAME,
+              voiceName: lockedVoice.voiceId,
             },
           },
         },
@@ -764,8 +872,12 @@ async function alignSubtitlesWithModelBrowser(
 export async function generateVoiceAndCaptionsInBrowser(
   script: string,
   apiKey: string,
-  onProgress: (message: string) => void
+  onProgress: (message: string) => void,
+  voiceSelection?: VoiceSelectionOptions
 ): Promise<StudioGenerationResponse> {
+  // Capture and freeze voice identity & delivery parameters ONCE before chunking.
+  const lockedVoice = createLockedVoiceConfig(voiceSelection);
+
   const chunks = splitScriptIntoChunks(script);
   if (chunks.length === 0) {
     throw new Error('Enter your Bengali narration script to generate voiceover and captions.');
@@ -791,19 +903,33 @@ export async function generateVoiceAndCaptionsInBrowser(
 
     const partProgress = (msg: string) => {
       if (isMultiPart) {
-        onProgress(`Generating ${partLabel} · ${msg}`);
+        onProgress(`Generating ${partLabel} (${lockedVoice.voiceId} locked) · ${msg}`);
       } else {
-        onProgress(msg);
+        onProgress(`${lockedVoice.voiceId} · ${msg}`);
       }
     };
 
     onProgress(
       isMultiPart
-        ? `Generating ${partLabel} (Voice) · ${bnPartLabel} ভয়েস তৈরি হচ্ছে...`
-        : 'Synthesizing Charon voiceover...'
+        ? `Generating ${partLabel} (${lockedVoice.voiceId} locked) · ${bnPartLabel} ভয়েস তৈরি হচ্ছে...`
+        : `Synthesizing ${lockedVoice.voiceId} voiceover...`
     );
 
-    const rawParsed = await synthesizeTtsChunkBrowser(chunkText, apiKey, partProgress);
+    let rawParsed: ParsedPcm;
+    try {
+      rawParsed = await synthesizeTtsChunkBrowser(chunkText, apiKey, lockedVoice, partProgress);
+    } catch (err: unknown) {
+      if (isAuthOrKeyError(err)) {
+        throw err;
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      if (isMultiPart) {
+        throw new Error(
+          `Part ${i + 1}/${totalParts} failed while using locked voice "${lockedVoice.voiceId}" (no voice switch performed): ${detail}`
+        );
+      }
+      throw err instanceof Error ? err : new Error(detail);
+    }
 
     if (i === 0) {
       canonicalSampleRate = rawParsed.sampleRate || 24000;
@@ -816,6 +942,7 @@ export async function generateVoiceAndCaptionsInBrowser(
       canonicalSampleRate,
       canonicalChannels
     );
+    applyChunkEdgeFade(normalizedPcm, canonicalSampleRate, canonicalChannels);
     const chunkFrames = Math.floor(normalizedPcm.length / canonicalChannels);
     const chunkWavBytes = new Uint8Array(
       normalizedPcm.buffer,
@@ -994,5 +1121,6 @@ export async function generateVoiceAndCaptionsInBrowser(
     srt: serializeCuesToSrt(allOffsetCues),
     ttsModel: TTS_MODEL,
     captionModel: usedCaptionModel,
+    voiceId: lockedVoice.voiceId,
   };
 }
