@@ -28,6 +28,7 @@ import type {
   BackgroundPrefs,
   CardDraft,
   FontChoice,
+  FontWeightChoice,
   LogoPrefs,
   LogoSlot,
   MediaTransformPrefs,
@@ -36,7 +37,7 @@ import type {
 import { hasInlineHighlights, runAutoHighlight } from '../utils/autoHighlight';
 import type { BgRemovalProgress } from '../utils/backgroundRemoval';
 import { drawCardToCanvas, exportCardToPngBlob } from '../utils/cardRenderer';
-import { waitForFontsReady } from '../utils/fonts';
+import { getCanvasFontFamily, waitForFontsReady } from '../utils/fonts';
 import { isSupportedMediaFile } from '../utils/mediaLayer';
 import { downloadBlob, shareOrDownloadBlob } from '../utils/share';
 import { BackgroundStudioPanel } from './BackgroundStudioPanel';
@@ -207,7 +208,13 @@ export function CardStudio({
       }
     };
 
-    void waitForFontsReady().then(() => {
+    const activeFontFamily = getCanvasFontFamily(draft.font, customAdorLoaded);
+    const activeBaseWeight = draft.fontWeight === 'bold' ? 700 : 400;
+    const activePillWeight = draft.fontWeight === 'bold' ? 700 : 600;
+    void Promise.all([
+      waitForFontsReady(`${activeBaseWeight} ${Math.round(draft.fontSize * 0.5)}px ${activeFontFamily}`),
+      waitForFontsReady(`${activePillWeight} ${Math.round(draft.fontSize * 0.5)}px ${activeFontFamily}`),
+    ]).then(() => {
       if (active) draw();
     });
 
@@ -518,7 +525,10 @@ export function CardStudio({
         onPaste={handleTextareaPaste}
         rows={6}
         placeholder="Write or paste Bengali/English text. Auto-highlight detects key words automatically."
-        style={{ fontFamily: cardFontFamily }}
+        style={{
+          fontFamily: cardFontFamily,
+          fontWeight: draft.fontWeight === 'bold' ? 700 : 400,
+        }}
         className="w-full rounded-xl border border-[#FDE047] bg-white px-3.5 py-2.5 text-[15px] leading-relaxed text-[#1F2937] placeholder:text-slate-400 focus:outline-none focus:border-[#EAB308] focus:ring-2 focus:ring-[#EAB308]/30 resize-y"
       />
       <p className="text-[11px] text-[#713F12]/80">
@@ -599,6 +609,34 @@ export function CardStudio({
               </button>
             );
           })}
+        </div>
+
+        <div className="space-y-1.5 pt-1">
+          <span className="text-xs font-semibold text-[#1F2937] block">Font Weight</span>
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
+            {([
+              { value: 'regular', label: 'সাধারণ (Regular)' },
+              { value: 'bold', label: 'বোল্ড (Bold)' },
+            ] as Array<{ value: FontWeightChoice; label: string }>).map((weightOpt) => {
+              const active = draft.fontWeight === weightOpt.value;
+              return (
+                <button
+                  key={weightOpt.value}
+                  type="button"
+                  onClick={() => updateField('fontWeight', weightOpt.value)}
+                  className={`h-8 rounded-lg text-xs transition-all duration-150 cursor-pointer whitespace-nowrap ${
+                    weightOpt.value === 'bold' ? 'font-bold' : 'font-normal'
+                  } ${
+                    active
+                      ? 'bg-[#1F2937] text-[#FEFCE8]'
+                      : 'text-[#4B5563] hover:text-[#1F2937]'
+                  }`}
+                >
+                  {weightOpt.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 

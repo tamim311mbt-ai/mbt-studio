@@ -36,6 +36,7 @@ import {
   MOTION_PRESET_OPTIONS,
   type BackgroundPrefs,
   type FontChoice,
+  type FontWeightChoice,
   type LogoPrefs,
   type LogoSlot,
   type MediaTransformPrefs,
@@ -48,7 +49,7 @@ import {
 } from '../types';
 import { runAutoHighlight } from '../utils/autoHighlight';
 import type { BgRemovalProgress } from '../utils/backgroundRemoval';
-import { waitForFontsReady } from '../utils/fonts';
+import { getCanvasFontFamily, waitForFontsReady } from '../utils/fonts';
 import { isSupportedMediaFile } from '../utils/mediaLayer';
 import { convertWavBase64ToMp3Blob } from '../utils/mp3Encoder';
 import { buildReelBursts, findActiveBurst } from '../utils/reelChunks';
@@ -586,7 +587,14 @@ export function ReelStudio({
       rafRef.current = window.requestAnimationFrame(tick);
     };
 
-    void waitForFontsReady().then(() => {
+    const initialFamily = getCanvasFontFamily(
+      draftRef.current.font,
+      stateRef.current.customAdorLoaded
+    );
+    void Promise.all([
+      waitForFontsReady(`400 ${draftRef.current.fontSize}px ${initialFamily}`),
+      waitForFontsReady(`700 ${draftRef.current.fontSize}px ${initialFamily}`),
+    ]).then(() => {
       if (active) {
         rafRef.current = window.requestAnimationFrame(tick);
       }
@@ -816,7 +824,16 @@ export function ReelStudio({
     setRecordingProgress(4);
     setExportStatusLabel('অডিও ও ফ্রেম সিঙ্ক হচ্ছে...');
 
-    await waitForFontsReady();
+    const activeFamily = getCanvasFontFamily(
+      draftRef.current.font,
+      stateRef.current.customAdorLoaded
+    );
+    const activeBaseWeight = draftRef.current.fontWeight === 'bold' ? 700 : 400;
+    const activePillWeight = draftRef.current.fontWeight === 'bold' ? 700 : 600;
+    await Promise.all([
+      waitForFontsReady(`${activeBaseWeight} ${draftRef.current.fontSize}px ${activeFamily}`),
+      waitForFontsReady(`${activePillWeight} ${draftRef.current.fontSize}px ${activeFamily}`),
+    ]);
 
     if (media.mediaElement instanceof HTMLVideoElement) {
       media.mediaElement.currentTime = 0;
@@ -1014,7 +1031,10 @@ export function ReelStudio({
         onChange={(e) => updateField('scriptText', e.target.value)}
         rows={7}
         placeholder="এখানে আপনার বাংলা বা মিশ্র স্ক্রিপ্ট লিখুন বা পেস্ট করুন..."
-        style={{ fontFamily }}
+        style={{
+          fontFamily,
+          fontWeight: draft.fontWeight === 'bold' ? 700 : 400,
+        }}
         className="w-full rounded-xl border border-[#FDE047] bg-white px-3.5 py-2.5 text-[14px] leading-relaxed text-[#1F2937] placeholder:text-slate-400 focus:outline-none focus:border-[#EAB308] focus:ring-2 focus:ring-[#EAB308]/30 resize-y"
       />
 
@@ -1426,6 +1446,32 @@ export function ReelStudio({
               </button>
             );
           })}
+        </div>
+
+        <div className="space-y-1.5">
+          <span className="text-[11px] font-semibold text-[#1F2937] block">Font Weight</span>
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
+            {([
+              { value: 'regular', label: 'সাধারণ (Regular)' },
+              { value: 'bold', label: 'বোল্ড (Bold)' },
+            ] as Array<{ value: FontWeightChoice; label: string }>).map((weightOpt) => {
+              const active = draft.fontWeight === weightOpt.value;
+              return (
+                <button
+                  key={weightOpt.value}
+                  type="button"
+                  onClick={() => updateField('fontWeight', weightOpt.value)}
+                  className={`h-8 rounded-lg text-xs transition-all cursor-pointer whitespace-nowrap ${
+                    weightOpt.value === 'bold' ? 'font-bold' : 'font-normal'
+                  } ${
+                    active ? 'bg-[#1F2937] text-[#FEFCE8]' : 'text-[#4B5563] hover:text-[#1F2937]'
+                  }`}
+                >
+                  {weightOpt.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="flex items-center gap-3">

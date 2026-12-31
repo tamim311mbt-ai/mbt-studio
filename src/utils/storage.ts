@@ -9,6 +9,7 @@ import {
   type CardDraft,
   type ContrastMode,
   type FontChoice,
+  type FontWeightChoice,
   type LogoPrefs,
   type LogoSelectionMode,
   type MediaKind,
@@ -31,6 +32,7 @@ export const GEMINI_API_KEY_STORAGE_KEY = 'mbt_gemini_api_key';
 export const INACTIVITY_LIMIT_MS = 900_000; // 15 minutes
 
 const FONT_VALUES: ReadonlySet<string> = new Set<FontChoice>(['ador', 'hind']);
+const FONT_WEIGHT_VALUES: ReadonlySet<string> = new Set<FontWeightChoice>(['regular', 'bold']);
 const SURFACE_VALUES: ReadonlySet<string> = new Set<SurfaceChoice>(['soft', 'cream', 'white', 'dark']);
 const ALIGN_VALUES: ReadonlySet<string> = new Set<AlignChoice>(['left', 'center', 'right']);
 const MOTION_MODE_VALUES: ReadonlySet<string> = new Set<MotionMode>(['auto', 'manual']);
@@ -157,6 +159,9 @@ export function loadCardDraft(): CardDraft {
       font: FONT_VALUES.has(String(parsed.font))
         ? (parsed.font as FontChoice)
         : DEFAULT_CARD_DRAFT.font,
+      fontWeight: FONT_WEIGHT_VALUES.has(String(parsed.fontWeight))
+        ? (parsed.fontWeight as FontWeightChoice)
+        : DEFAULT_CARD_DRAFT.fontWeight,
       fontSize: clampNumber(parsed.fontSize, 44, 144, DEFAULT_CARD_DRAFT.fontSize),
       lineHeight: clampNumber(parsed.lineHeight, 1.2, 2.0, DEFAULT_CARD_DRAFT.lineHeight),
       align: ALIGN_VALUES.has(String(parsed.align))
@@ -185,6 +190,7 @@ export function saveCardDraft(draft: CardDraft): void {
     const sanitized: CardDraft = {
       text: draft.text,
       font: draft.font,
+      fontWeight: FONT_WEIGHT_VALUES.has(draft.fontWeight) ? draft.fontWeight : 'regular',
       fontSize: draft.fontSize,
       lineHeight: draft.lineHeight,
       align: draft.align,
@@ -246,6 +252,9 @@ export function loadVideoDraft(): VideoDraft {
       font: FONT_VALUES.has(String(parsed.font))
         ? (parsed.font as FontChoice)
         : DEFAULT_VIDEO_DRAFT.font,
+      fontWeight: FONT_WEIGHT_VALUES.has(String(parsed.fontWeight))
+        ? (parsed.fontWeight as FontWeightChoice)
+        : DEFAULT_VIDEO_DRAFT.fontWeight,
       fontSize: clampNumber(parsed.fontSize, 38, 96, DEFAULT_VIDEO_DRAFT.fontSize),
       surface: sanitizeSurface(parsed.surface ?? parsed.theme, DEFAULT_VIDEO_DRAFT.surface),
       motionMode: MOTION_MODE_VALUES.has(String(parsed.motionMode))
@@ -287,6 +296,7 @@ export function saveVideoDraft(draft: VideoDraft): void {
       syncOffsetMs: clampNumber(draft.syncOffsetMs, -5000, 5000, 0),
       bassBoostDb: clampNumber(draft.bassBoostDb, 0, 12, 0),
       font: draft.font,
+      fontWeight: FONT_WEIGHT_VALUES.has(draft.fontWeight) ? draft.fontWeight : 'bold',
       fontSize: draft.fontSize,
       surface: draft.surface,
       motionMode: draft.motionMode,

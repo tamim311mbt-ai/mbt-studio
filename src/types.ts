@@ -1,6 +1,7 @@
 import { SAMPLE_BENGALI_SCRIPTS } from './data/sampleScripts';
 
 export type FontChoice = 'ador' | 'hind';
+export type FontWeightChoice = 'regular' | 'bold';
 export type SurfaceChoice = 'soft' | 'cream' | 'white' | 'dark';
 export type AlignChoice = 'left' | 'center' | 'right';
 export type StudioMode = 'card' | 'video';
@@ -50,6 +51,7 @@ export interface BackgroundPrefs {
 export interface CardDraft extends MediaTransformPrefs, BackgroundPrefs {
   text: string;
   font: FontChoice;
+  fontWeight: FontWeightChoice;
   fontSize: number; // Logical px on 2048x2048 canvas (44 - 144)
   lineHeight: number; // Multiplier (1.48 - 2.0)
   align: AlignChoice;
@@ -65,6 +67,7 @@ export interface VideoDraft extends MediaTransformPrefs, BackgroundPrefs {
   syncOffsetMs: number; // -5000 to +5000 ms
   bassBoostDb: number; // 0 to 12 dB (120 Hz lowshelf)
   font: FontChoice;
+  fontWeight: FontWeightChoice;
   fontSize: number; // Logical px on 1080x1920 canvas (38 - 94)
   surface: SurfaceChoice;
   motionMode: MotionMode;
@@ -181,6 +184,7 @@ export const DEFAULT_BACKGROUND_PREFS: BackgroundPrefs = {
 export const DEFAULT_CARD_DRAFT: CardDraft = {
   text: 'কিছু কথা খুব ==নীরবে== মনে গেঁথে যায়, যা কখনো *ভুলে যাওয়া* যায় না।\n\nSilence often speaks louder than a thousand words.',
   font: 'ador',
+  fontWeight: 'regular',
   fontSize: 82,
   lineHeight: 1.56,
   align: 'center',
@@ -216,6 +220,7 @@ Every quiet step carries ==meaning== forward`,
   syncOffsetMs: 0,
   bassBoostDb: 0,
   font: 'ador',
+  fontWeight: 'bold',
   fontSize: 64,
   surface: 'soft',
   motionMode: 'auto',

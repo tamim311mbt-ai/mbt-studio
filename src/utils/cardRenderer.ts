@@ -55,9 +55,11 @@ function measureTokenBox(
   token: WordToken,
   fontSize: number,
   fontFamily: string,
-  pill: PillMetrics
+  pill: PillMetrics,
+  baseWeight: 400 | 700,
+  pillWeight: 600 | 700
 ): MeasuredToken {
-  ctx.font = `${token.highlighted ? 700 : 500} ${fontSize}px ${fontFamily}`;
+  ctx.font = `${token.highlighted ? pillWeight : baseWeight} ${fontSize}px ${fontFamily}`;
   const textWidth = ctx.measureText(token.text).width;
 
   if (token.highlighted && !token.isSpace) {
@@ -107,7 +109,9 @@ function wrapParagraphWithIsolatedPills(
   maxWidth: number,
   fontSize: number,
   fontFamily: string,
-  pill: PillMetrics
+  pill: PillMetrics,
+  baseWeight: 400 | 700,
+  pillWeight: 600 | 700
 ): MeasuredLine[] {
   if (text.trim().length === 0) {
     return [{ tokens: [], width: 0 }];
@@ -131,7 +135,15 @@ function wrapParagraphWithIsolatedPills(
       continue;
     }
 
-    const measured = measureTokenBox(ctx, raw, fontSize, fontFamily, pill);
+    const measured = measureTokenBox(
+      ctx,
+      raw,
+      fontSize,
+      fontFamily,
+      pill,
+      baseWeight,
+      pillWeight
+    );
 
     // Avoid overflowing line width when adding a non-space token
     if (
@@ -153,7 +165,9 @@ function wrapParagraphWithIsolatedPills(
           { text: candidate, highlighted: measured.highlighted, isSpace: false },
           fontSize,
           fontFamily,
-          pill
+          pill,
+          baseWeight,
+          pillWeight
         );
         if (chunk.length > 0 && candidateToken.slotWidth > maxWidth) {
           const finalToken = measureTokenBox(
@@ -161,7 +175,9 @@ function wrapParagraphWithIsolatedPills(
             { text: chunk, highlighted: measured.highlighted, isSpace: false },
             fontSize,
             fontFamily,
-            pill
+            pill,
+            baseWeight,
+            pillWeight
           );
           lines.push({ tokens: [finalToken], width: finalToken.pillWidth || finalToken.textWidth });
           chunk = ch;
@@ -175,7 +191,9 @@ function wrapParagraphWithIsolatedPills(
           { text: chunk, highlighted: measured.highlighted, isSpace: false },
           fontSize,
           fontFamily,
-          pill
+          pill,
+          baseWeight,
+          pillWeight
         );
         currentTokens.push(finalToken);
         currentWidth = finalToken.slotWidth;
@@ -225,6 +243,8 @@ export function drawCardToCanvas(
   const scale = logicalSize / CARD_EXPORT_SIZE;
   const padding = draft.padding * scale;
   const fontFamily = getCanvasFontFamily(draft.font, customAdorLoaded);
+  const baseWeight: 400 | 700 = draft.fontWeight === 'bold' ? 700 : 400;
+  const pillWeight: 600 | 700 = draft.fontWeight === 'bold' ? 700 : 600;
 
   // Sample background luminance (preset + optional uploaded photo + dim/vignette)
   const luminance = sampleBackgroundLuminance(draft.bgPresetId, mediaElement, draft);
@@ -291,7 +311,9 @@ export function drawCardToCanvas(
         maxWidth,
         fontSize,
         fontFamily,
-        pill
+        pill,
+        baseWeight,
+        pillWeight
       );
       allLines.push(...wrapped);
     }
@@ -359,7 +381,7 @@ export function drawCardToCanvas(
           ctx.restore();
 
           // Centered high-contrast text strictly inside its own pill
-          ctx.font = `700 ${fontSize}px ${fontFamily}`;
+          ctx.font = `${pillWeight} ${fontSize}px ${fontFamily}`;
           ctx.fillStyle = contrast.highlightText;
           ctx.textAlign = 'center';
           ctx.fillText(token.text, pillX + token.pillWidth / 2, centerY + fontSize * 0.01);
@@ -373,7 +395,7 @@ export function drawCardToCanvas(
               ctx.shadowBlur = Math.max(4, fontSize * 0.16);
               ctx.shadowOffsetY = Math.max(2, fontSize * 0.04);
             }
-            ctx.font = `500 ${fontSize}px ${fontFamily}`;
+            ctx.font = `${baseWeight} ${fontSize}px ${fontFamily}`;
             ctx.fillStyle = contrast.textColor;
             ctx.textAlign = 'left';
             ctx.fillText(token.text, cursorX, centerY);
@@ -413,8 +435,10 @@ export async function exportCardToPngBlob(
   extras: CardRenderExtras = {}
 ): Promise<Blob> {
   const fontFamily = getCanvasFontFamily(draft.font, customAdorLoaded);
-  await waitForFontsReady(`500 ${draft.fontSize}px ${fontFamily}`);
-  await waitForFontsReady(`700 ${draft.fontSize}px ${fontFamily}`);
+  const baseWeight: 400 | 700 = draft.fontWeight === 'bold' ? 700 : 400;
+  const pillWeight: 600 | 700 = draft.fontWeight === 'bold' ? 700 : 600;
+  await waitForFontsReady(`${baseWeight} ${draft.fontSize}px ${fontFamily}`);
+  await waitForFontsReady(`${pillWeight} ${draft.fontSize}px ${fontFamily}`);
 
   const offscreen = document.createElement('canvas');
   offscreen.width = CARD_EXPORT_SIZE;

@@ -93,7 +93,9 @@ function layoutWordsWithIsolatedPills(
   fontFamily: string,
   maxWidth: number,
   centerY: number,
-  pill: PillMetrics
+  pill: PillMetrics,
+  baseWeight: 400 | 700,
+  pillWeight: 600 | 700
 ): CueWordLayout[] {
   interface RawPlaced {
     text: string;
@@ -108,7 +110,7 @@ function layoutWordsWithIsolatedPills(
   let currentLine: RawPlaced[] = [];
   let currentWidth = 0;
 
-  ctx.font = `500 ${fontSize}px ${fontFamily}`;
+  ctx.font = `${baseWeight} ${fontSize}px ${fontFamily}`;
   const spaceWidth = ctx.measureText(' ').width;
 
   const computeLineWidth = (items: RawPlaced[]): number => {
@@ -127,7 +129,7 @@ function layoutWordsWithIsolatedPills(
   };
 
   words.forEach((word, index) => {
-    ctx.font = `${word.highlighted ? 700 : 500} ${fontSize}px ${fontFamily}`;
+    ctx.font = `${word.highlighted ? pillWeight : baseWeight} ${fontSize}px ${fontFamily}`;
     const textWidth = ctx.measureText(word.text).width;
     const pillWidth = word.highlighted ? textWidth + pill.padX * 2 : 0;
     const slotWidth = word.highlighted ? pillWidth + pill.gap * 2 : textWidth;
@@ -375,6 +377,8 @@ export function drawReelFrame({
     draft.textShadow
   );
   const fontFamily = getCanvasFontFamily(draft.font, customAdorLoaded);
+  const baseWeight: 400 | 700 = draft.fontWeight === 'bold' ? 700 : 400;
+  const pillWeight: 600 | 700 = draft.fontWeight === 'bold' ? 700 : 600;
 
   // 1. Multi-tone curated preset background (patterns, light/dark gradients)
   drawBackgroundPresetToCanvas(ctx, REEL_WIDTH, REEL_HEIGHT, draft.bgPresetId);
@@ -438,7 +442,9 @@ export function drawReelFrame({
       fontFamily,
       maxWidth,
       textCenterY,
-      pill
+      pill,
+      baseWeight,
+      pillWeight
     );
 
     const maxLineSpan = 600;
@@ -455,7 +461,9 @@ export function drawReelFrame({
         fontFamily,
         maxWidth,
         textCenterY,
-        pill
+        pill,
+        baseWeight,
+        pillWeight
       );
     }
 
@@ -534,7 +542,7 @@ export function drawReelFrame({
         ctx.shadowColor = 'transparent';
         ctx.shadowBlur = 0;
 
-        ctx.font = `700 ${fontSize}px ${fontFamily}`;
+        ctx.font = `${pillWeight} ${fontSize}px ${fontFamily}`;
         ctx.fillStyle = contrast.highlightText;
         ctx.textAlign = 'center';
         ctx.fillText(word.text, 0, fontSize * 0.01);
@@ -544,7 +552,7 @@ export function drawReelFrame({
           ctx.shadowBlur = Math.max(4, fontSize * 0.16);
           ctx.shadowOffsetY = Math.max(2, fontSize * 0.04);
         }
-        ctx.font = `500 ${fontSize}px ${fontFamily}`;
+        ctx.font = `${baseWeight} ${fontSize}px ${fontFamily}`;
         ctx.fillStyle = contrast.textColor;
         ctx.textAlign = 'center';
         ctx.fillText(word.text, 0, 0);
@@ -558,7 +566,7 @@ export function drawReelFrame({
     }
   } else if (bursts.length === 0) {
     ctx.save();
-    ctx.font = `500 38px ${fontFamily}`;
+    ctx.font = `${baseWeight} 38px ${fontFamily}`;
     ctx.fillStyle = contrast.mutedTextColor;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
