@@ -1,9 +1,16 @@
 import type { CardDraft, LogoPrefs } from '../types';
+import {
+  drawAdaptiveTopRightLogo,
+  drawBackgroundPresetToCanvas,
+  drawCardFrameOverlay,
+  drawCustomBackgroundMedia,
+  drawVignetteOverlay,
+  resolveContrastStyle,
+  sampleBackgroundLuminance,
+} from './backgroundEngine';
 import { getCanvasFontFamily, waitForFontsReady } from './fonts';
-import { drawTopRightLogo } from './logoRenderer';
 import {
   drawMediaLayerToCanvas,
-  getSurfacePalette,
   type DrawableMediaElement,
 } from './mediaLayer';
 import {
@@ -217,21 +224,45 @@ export function drawCardToCanvas(
   const scale = logicalSize / CARD_EXPORT_SIZE;
   const padding = draft.padding * scale;
   const fontFamily = getCanvasFontFamily(draft.font, customAdorLoaded);
-  const palette = getSurfacePalette(draft.surface);
 
-  // Fill surface background
-  ctx.fillStyle = palette.bg;
-  ctx.fillRect(0, 0, logicalSize, logicalSize);
+  // Sample background luminance (preset + optional uploaded photo + dim/vignette)
+  const luminance = sampleBackgroundLuminance(draft.bgPresetId, mediaElement, draft);
+  const contrast = resolveContrastStyle(
+    luminance,
+    draft.contrastMode,
+    draft.highlightColor || '#B45309',
+    draft.textShadow
+  );
 
-  // Optional background media layer (behind text & logo)
+  // 1. Multi-tone preset background (patterns, light/dark gradients — never flat solid)
+  drawBackgroundPresetToCanvas(ctx, logicalSize, logicalSize, draft.bgPresetId);
+
+  // 2. Optional custom background photo/video with cover-fit, blur (0-16px), and dim (0-80%)
   if (mediaElement && draft.mediaPlacement === 'background') {
-    drawMediaLayerToCanvas(ctx, mediaElement, logicalSize, logicalSize, draft, draft.surface, true);
+    drawCustomBackgroundMedia(ctx, mediaElement, logicalSize, logicalSize, draft);
   }
 
-  // Reserve clean vertical safe top zone if a top-right logo is active
+  // 3. Optional subtle vignette finish
+  if (draft.bgVignette) {
+    drawVignetteOverlay(ctx, logicalSize, logicalSize, contrast.isDarkBg);
+  }
+
+  // 4. Optional subtle Card inner border frame
+  if (draft.cardFrame) {
+    drawCardFrameOverlay(ctx, logicalSize, logicalSize, contrast.isDarkBg);
+  }
+
+  // Reserve clean vertical safe top zone if a top-right logo is active (auto-adapted dark/light)
   const logoBottom =
     logoElement && logoPrefs?.visible
-      ? drawTopRightLogo(ctx, logoElement, logoPrefs, logicalSize, CARD_EXPORT_SIZE)
+      ? drawAdaptiveTopRightLogo(
+          ctx,
+          logoElement,
+          logoPrefs,
+          logicalSize,
+          CARD_EXPORT_SIZE,
+          contrast.isDarkTopRight
+        )
       : 0;
 
   const safeTop = Math.max(padding, logoBottom > 0 ? logoBottom + 36 * scale : padding);
@@ -293,7 +324,6 @@ export function drawCardToCanvas(
     }
 
     const startCenterY = blockTop + pill.height / 2;
-    const highlightHex = draft.highlightColor || '#B45309';
 
     ctx.textBaseline = 'middle';
 
@@ -315,24 +345,38 @@ export function drawCardToCanvas(
           const pillX = cursorX + leftGap;
           const pillY = centerY - pill.height / 2;
 
-          // Discrete isolated rounded pill box
-          ctx.fillStyle = highlightHex;
+          // Discrete isolated rounded pill box with auto-contrast background
+          ctx.save();
+          if (contrast.textShadowColor) {
+            ctx.shadowColor = contrast.textShadowColor;
+            ctx.shadowBlur = Math.max(4, fontSize * 0.14);
+            ctx.shadowOffsetY = Math.max(2, fontSize * 0.04);
+          }
+          ctx.fillStyle = contrast.highlightBg;
           drawRoundedRectPath(ctx, pillX, pillY, token.pillWidth, pill.height, pill.radius);
           ctx.fill();
+          ctx.restore();
 
-          // Centered pure white (#FFFFFF) text strictly inside its own pill
+          // Centered high-contrast text strictly inside its own pill
           ctx.font = `700 ${fontSize}px ${fontFamily}`;
-          ctx.fillStyle = '#FFFFFF';
+          ctx.fillStyle = contrast.highlightText;
           ctx.textAlign = 'center';
           ctx.fillText(token.text, pillX + token.pillWidth / 2, centerY + fontSize * 0.01);
 
           cursorX += leftGap + token.pillWidth + rightGap;
         } else {
           if (!token.isSpace) {
+            ctx.save();
+            if (contrast.textShadowColor) {
+              ctx.shadowColor = contrast.textShadowColor;
+              ctx.shadowBlur = Math.max(4, fontSize * 0.16);
+              ctx.shadowOffsetY = Math.max(2, fontSize * 0.04);
+            }
             ctx.font = `500 ${fontSize}px ${fontFamily}`;
-            ctx.fillStyle = palette.text;
+            ctx.fillStyle = contrast.textColor;
             ctx.textAlign = 'left';
             ctx.fillText(token.text, cursorX, centerY);
+            ctx.restore();
           }
           cursorX += token.slotWidth;
         }
@@ -345,9 +389,16 @@ export function drawCardToCanvas(
     drawMediaLayerToCanvas(ctx, mediaElement, logicalSize, logicalSize, draft, draft.surface, false);
   }
 
-  // Re-draw logo on top if overlay media is enabled so the brand mark remains crisp & unobstructed
+  // Re-draw adaptive logo on top if overlay media is enabled so the brand mark remains crisp
   if (mediaElement && draft.mediaPlacement === 'overlay' && logoElement && logoPrefs?.visible) {
-    drawTopRightLogo(ctx, logoElement, logoPrefs, logicalSize, CARD_EXPORT_SIZE);
+    drawAdaptiveTopRightLogo(
+      ctx,
+      logoElement,
+      logoPrefs,
+      logicalSize,
+      CARD_EXPORT_SIZE,
+      contrast.isDarkTopRight
+    );
   }
 }
 

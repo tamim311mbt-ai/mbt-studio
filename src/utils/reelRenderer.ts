@@ -1,15 +1,55 @@
 import type { LogoPrefs, TextSpan, VideoDraft } from '../types';
+import {
+  drawAdaptiveTopRightLogo,
+  drawBackgroundPresetToCanvas,
+  drawCustomBackgroundMedia,
+  drawVignetteOverlay,
+  resolveContrastStyle,
+  sampleBackgroundLuminance,
+  type LuminanceReport,
+} from './backgroundEngine';
 import { getCanvasFontFamily } from './fonts';
-import { drawTopRightLogo } from './logoRenderer';
 import {
   drawMediaLayerToCanvas,
-  getSurfacePalette,
   type DrawableMediaElement,
-  type SurfacePalette,
 } from './mediaLayer';
 import { computeWordMotionTransform } from './motionEngine';
 import { findActiveBurst, type ReelBurstChunk } from './reelChunks';
 import { drawRoundedRectPath } from './textParser';
+
+let lastReelLumKey = '';
+let lastReelLumReport: LuminanceReport | null = null;
+
+function getCachedReelLuminance(
+  draft: VideoDraft,
+  mediaElement: DrawableMediaElement | null
+): LuminanceReport {
+  const isVideo = mediaElement instanceof HTMLVideoElement;
+  const key = [
+    draft.bgPresetId,
+    draft.bgDim.toFixed(2),
+    draft.bgBlur.toFixed(0),
+    draft.bgCustomTintMode,
+    draft.bgVignette ? '1' : '0',
+    draft.mediaPlacement,
+    draft.mediaName ?? '',
+    draft.mediaScale.toFixed(2),
+    draft.mediaOffsetX.toFixed(0),
+    draft.mediaOffsetY.toFixed(0),
+    mediaElement ? 'm' : 'n',
+  ].join('|');
+
+  if (!isVideo && key === lastReelLumKey && lastReelLumReport) {
+    return lastReelLumReport;
+  }
+
+  const report = sampleBackgroundLuminance(draft.bgPresetId, mediaElement, draft);
+  if (!isVideo) {
+    lastReelLumKey = key;
+    lastReelLumReport = report;
+  }
+  return report;
+}
 
 export const REEL_WIDTH = 1080;
 export const REEL_HEIGHT = 1920;
@@ -170,8 +210,10 @@ function drawMicrophoneGraphic(
   ctx: CanvasRenderingContext2D,
   centerX: number,
   centerY: number,
-  palette: SurfacePalette,
-  highlightColor: string,
+  barActive: string,
+  barIdle: string,
+  highlightBg: string,
+  highlightText: string,
   frequencyData: Uint8Array | null,
   audioLevel: number,
   isPlaying: boolean,
@@ -188,8 +230,8 @@ function drawMicrophoneGraphic(
   ctx.save();
   ctx.beginPath();
   ctx.arc(centerX, centerY, pulseRadius, 0, Math.PI * 2);
-  ctx.strokeStyle = highlightColor;
-  ctx.globalAlpha = 0.14 + audioLevel * 0.28;
+  ctx.strokeStyle = highlightBg;
+  ctx.globalAlpha = 0.16 + audioLevel * 0.28;
   ctx.lineWidth = 2.5;
   ctx.stroke();
 
@@ -224,7 +266,7 @@ function drawMicrophoneGraphic(
     const height = Math.max(minBarHeight, minBarHeight + shaped * (maxBarHeight - minBarHeight));
     const offset = micClearance + i * (barWidth + barGap);
 
-    ctx.fillStyle = magnitude > 0.12 ? palette.barActive : palette.barIdle;
+    ctx.fillStyle = magnitude > 0.12 ? barActive : barIdle;
     ctx.globalAlpha = magnitude > 0.12 ? Math.min(1, 0.4 + magnitude * 0.6) : 1;
 
     drawRoundedRectPath(ctx, centerX + offset, centerY - height / 2, barWidth, height, barWidth / 2);
@@ -246,15 +288,15 @@ function drawMicrophoneGraphic(
   ctx.save();
   ctx.beginPath();
   ctx.arc(centerX, centerY, badgeRadius, 0, Math.PI * 2);
-  ctx.fillStyle = highlightColor;
+  ctx.fillStyle = highlightBg;
   ctx.fill();
 
   const iconScale = 1 + audioLevel * 0.09;
   ctx.translate(centerX, centerY);
   ctx.scale(iconScale, iconScale);
 
-  ctx.strokeStyle = '#FFFFFF';
-  ctx.fillStyle = '#FFFFFF';
+  ctx.strokeStyle = highlightText;
+  ctx.fillStyle = highlightText;
   ctx.lineWidth = 4;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -324,43 +366,45 @@ export function drawReelFrame({
     canvas.height = REEL_HEIGHT;
   }
 
-  const palette = getSurfacePalette(draft.surface);
-  const highlightColor = draft.highlightColor || '#1F2937';
+  const luminance = getCachedReelLuminance(draft, mediaElement);
+  const contrast = resolveContrastStyle(
+    luminance,
+    draft.contrastMode,
+    draft.highlightColor || '#1F2937',
+    draft.textShadow
+  );
   const fontFamily = getCanvasFontFamily(draft.font, customAdorLoaded);
 
-  const bgGradient = ctx.createRadialGradient(
-    REEL_WIDTH / 2,
-    REEL_HEIGHT * 0.44,
-    120,
-    REEL_WIDTH / 2,
-    REEL_HEIGHT * 0.5,
-    1280
-  );
-  bgGradient.addColorStop(0, palette.bg);
-  bgGradient.addColorStop(1, palette.bgSoft);
-  ctx.fillStyle = bgGradient;
-  ctx.fillRect(0, 0, REEL_WIDTH, REEL_HEIGHT);
+  // 1. Multi-tone curated preset background (patterns, light/dark gradients)
+  drawBackgroundPresetToCanvas(ctx, REEL_WIDTH, REEL_HEIGHT, draft.bgPresetId);
 
+  // 2. Optional custom background photo/video with cover-fit, blur (0-16px), and dim (0-80%)
   if (mediaElement && draft.mediaPlacement === 'background') {
-    drawMediaLayerToCanvas(ctx, mediaElement, REEL_WIDTH, REEL_HEIGHT, draft, draft.surface, true);
+    drawCustomBackgroundMedia(ctx, mediaElement, REEL_WIDTH, REEL_HEIGHT, draft);
+  }
+
+  // 3. Optional subtle studio vignette
+  if (draft.bgVignette) {
+    drawVignetteOverlay(ctx, REEL_WIDTH, REEL_HEIGHT, contrast.isDarkBg);
   }
 
   const progressTop = logoElement && logoPrefs.visible ? 78 : 112;
   if (totalDuration > 0) {
     const progress = Math.min(1, Math.max(0, rawTime / totalDuration));
-    ctx.fillStyle = palette.progressTrack;
+    ctx.fillStyle = contrast.progressTrack;
     ctx.fillRect(96, progressTop, REEL_WIDTH - 192, 6);
-    ctx.fillStyle = palette.progressFill;
+    ctx.fillStyle = contrast.progressFill;
     ctx.fillRect(96, progressTop, (REEL_WIDTH - 192) * progress, 6);
   }
 
   if (logoElement && logoPrefs.visible) {
-    drawTopRightLogo(
+    drawAdaptiveTopRightLogo(
       ctx,
       logoElement,
       { ...logoPrefs, padding: Math.max(logoPrefs.padding, 118) },
       REEL_WIDTH,
-      1620
+      1620,
+      contrast.isDarkTopRight
     );
   }
 
@@ -467,7 +511,12 @@ export function drawReelFrame({
 
       if (word.highlighted) {
         // Highlight pill stays welded inside its word's exact transformed space
-        ctx.fillStyle = highlightColor;
+        if (contrast.textShadowColor) {
+          ctx.shadowColor = contrast.textShadowColor;
+          ctx.shadowBlur = Math.max(4, fontSize * 0.14);
+          ctx.shadowOffsetY = Math.max(2, fontSize * 0.04);
+        }
+        ctx.fillStyle = contrast.highlightBg;
         drawRoundedRectPath(
           ctx,
           -word.pillWidth / 2,
@@ -477,14 +526,21 @@ export function drawReelFrame({
           pill.radius
         );
         ctx.fill();
+        ctx.shadowColor = 'transparent';
+        ctx.shadowBlur = 0;
 
         ctx.font = `700 ${fontSize}px ${fontFamily}`;
-        ctx.fillStyle = '#FFFFFF';
+        ctx.fillStyle = contrast.highlightText;
         ctx.textAlign = 'center';
         ctx.fillText(word.text, 0, fontSize * 0.01);
       } else {
+        if (contrast.textShadowColor) {
+          ctx.shadowColor = contrast.textShadowColor;
+          ctx.shadowBlur = Math.max(4, fontSize * 0.16);
+          ctx.shadowOffsetY = Math.max(2, fontSize * 0.04);
+        }
         ctx.font = `500 ${fontSize}px ${fontFamily}`;
-        ctx.fillStyle = palette.text;
+        ctx.fillStyle = contrast.textColor;
         ctx.textAlign = 'center';
         ctx.fillText(word.text, 0, 0);
       }
@@ -498,7 +554,7 @@ export function drawReelFrame({
   } else if (bursts.length === 0) {
     ctx.save();
     ctx.font = `500 38px ${fontFamily}`;
-    ctx.fillStyle = palette.muted;
+    ctx.fillStyle = contrast.mutedTextColor;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('Generate voiceover to preview', REEL_WIDTH / 2, textCenterY);
@@ -508,12 +564,13 @@ export function drawReelFrame({
   if (mediaElement && draft.mediaPlacement === 'overlay') {
     drawMediaLayerToCanvas(ctx, mediaElement, REEL_WIDTH, REEL_HEIGHT, draft, draft.surface, false);
     if (logoElement && logoPrefs.visible) {
-      drawTopRightLogo(
+      drawAdaptiveTopRightLogo(
         ctx,
         logoElement,
         { ...logoPrefs, padding: Math.max(logoPrefs.padding, 118) },
         REEL_WIDTH,
-        1620
+        1620,
+        contrast.isDarkTopRight
       );
     }
   }
@@ -523,8 +580,10 @@ export function drawReelFrame({
       ctx,
       REEL_WIDTH / 2,
       REEL_HEIGHT * 0.77,
-      palette,
-      highlightColor,
+      contrast.barActive,
+      contrast.barIdle,
+      contrast.highlightBg,
+      contrast.highlightText,
       frequencyData,
       audioLevel,
       isPlaying,

@@ -25,6 +25,7 @@ import type { ActiveLogoAsset } from '../hooks/useLogoAsset';
 import { useMediaAsset } from '../hooks/useMediaAsset';
 import type {
   AlignChoice,
+  BackgroundPrefs,
   CardDraft,
   FontChoice,
   LogoPrefs,
@@ -37,11 +38,11 @@ import { drawCardToCanvas, exportCardToPngBlob } from '../utils/cardRenderer';
 import { waitForFontsReady } from '../utils/fonts';
 import { isSupportedMediaFile } from '../utils/mediaLayer';
 import { downloadBlob, shareOrDownloadBlob } from '../utils/share';
+import { BackgroundStudioPanel } from './BackgroundStudioPanel';
 import { ExportProgressModal, type ExportModalPhase } from './ExportProgressModal';
 import { HighlightColorPicker } from './HighlightColorPicker';
 import { HighlightWordBar } from './HighlightWordBar';
 import { LogoSetupPanel } from './LogoSetupPanel';
-import { MediaLayerPanel } from './MediaLayerPanel';
 import { MobileDrawerBar, type MobileTabId } from './MobileDrawerBar';
 
 interface CardStudioProps {
@@ -67,19 +68,12 @@ interface CardStudioProps {
 
 const PREVIEW_SIZE = 1024;
 
-const SURFACE_OPTIONS: Array<{ value: SurfaceChoice; label: string; swatch: string }> = [
-  { value: 'soft', label: 'Yellow', swatch: '#FEF9C3' },
-  { value: 'cream', label: 'Cream', swatch: '#FFFBEB' },
-  { value: 'white', label: 'White', swatch: '#FFFFFF' },
-  { value: 'dark', label: 'Ink', swatch: '#1F2937' },
-];
-
 const CARD_DRAWER_TITLES: Record<MobileTabId, string> = {
   script: 'Caption Text',
-  voice: 'Font & Surface',
+  voice: 'Font & Background',
   highlight: 'Highlights',
   motion: 'Layout & Spacing',
-  media: 'Logo & Media',
+  media: 'Logo & Background',
 };
 
 export function CardStudio({
@@ -156,8 +150,21 @@ export function CardStudio({
   );
 
   const updateMediaPrefs = useCallback(
-    (patch: Partial<MediaTransformPrefs>) => {
+    (patch: Partial<MediaTransformPrefs & BackgroundPrefs>) => {
       onChange({ ...draftRef.current, ...patch });
+    },
+    [onChange]
+  );
+
+  const handleApplyShuffle = useCallback(
+    (next: { bgPresetId: string; highlightColor: string; surface: SurfaceChoice }) => {
+      onChange({
+        ...draftRef.current,
+        bgPresetId: next.bgPresetId,
+        highlightColor: next.highlightColor,
+        surface: next.surface,
+        contrastMode: 'auto',
+      });
     },
     [onChange]
   );
@@ -594,33 +601,21 @@ export function CardStudio({
         </div>
       </div>
 
-      <div className="space-y-2">
-        <span className="text-sm font-semibold text-[#1F2937] block">Card Surface</span>
-        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
-          {SURFACE_OPTIONS.map((opt) => {
-            const active = draft.surface === opt.value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => updateField('surface', opt.value)}
-                className={`h-9 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-[#1F2937] text-[#FEFCE8]'
-                    : 'text-[#4B5563] hover:text-[#1F2937]'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className="w-3 h-3 rounded-full border border-black/20 shrink-0"
-                  style={{ backgroundColor: opt.swatch }}
-                />
-                <span>{opt.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <BackgroundStudioPanel
+        mode="card"
+        prefs={draft}
+        asset={media.asset}
+        highlightColor={draft.highlightColor}
+        isRemovingBg={media.isRemovingBg}
+        bgProgress={media.bgProgress}
+        bgStatusNote={media.bgStatusNote}
+        onUpdatePrefs={updateMediaPrefs}
+        onApplyShuffle={handleApplyShuffle}
+        onSelectFile={(file) => void media.selectFile(file)}
+        onRemoveMedia={media.clearMedia}
+        onRemoveBackground={media.removeBackground}
+        onRestoreOriginal={() => void media.restoreOriginal()}
+      />
     </div>
   );
 
@@ -726,21 +721,6 @@ export function CardStudio({
         onRemoveLogo={onRemoveLogo}
         onRemoveBackground={onRemoveLogoBackground}
         onRestoreOriginal={onRestoreOriginalLogo}
-      />
-
-      <hr className="border-[#FDE047]/80" />
-
-      <MediaLayerPanel
-        prefs={draft}
-        asset={media.asset}
-        isRemovingBg={media.isRemovingBg}
-        bgProgress={media.bgProgress}
-        bgStatusNote={media.bgStatusNote}
-        onUpdatePrefs={updateMediaPrefs}
-        onSelectFile={(file) => void media.selectFile(file)}
-        onRemoveMedia={media.clearMedia}
-        onRemoveBackground={media.removeBackground}
-        onRestoreOriginal={() => void media.restoreOriginal()}
       />
     </div>
   );

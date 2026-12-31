@@ -6,6 +6,9 @@ export type AlignChoice = 'left' | 'center' | 'right';
 export type StudioMode = 'card' | 'video';
 export type MediaPlacement = 'background' | 'overlay';
 export type MediaKind = 'image' | 'video';
+export type ContrastMode = 'auto' | 'dark' | 'light';
+export type BgTintMode = 'dark' | 'light';
+export type TextShadowMode = 'none' | 'soft';
 
 export type MotionPreset =
   | 'elasticPop'
@@ -31,7 +34,18 @@ export interface MediaTransformPrefs {
   mediaKind: MediaKind | null;
 }
 
-export interface CardDraft extends MediaTransformPrefs {
+export interface BackgroundPrefs {
+  bgPresetId: string;
+  bgCustomTintMode: BgTintMode;
+  bgDim: number; // 0 to 0.8 (0% - 80%)
+  bgBlur: number; // 0 to 16 px
+  bgVignette: boolean;
+  contrastMode: ContrastMode;
+  textShadow: TextShadowMode;
+  cardFrame: boolean;
+}
+
+export interface CardDraft extends MediaTransformPrefs, BackgroundPrefs {
   text: string;
   font: FontChoice;
   fontSize: number; // Logical px on 2048x2048 canvas (44 - 144)
@@ -39,11 +53,11 @@ export interface CardDraft extends MediaTransformPrefs {
   align: AlignChoice;
   surface: SurfaceChoice;
   padding: number; // Logical px on 2048x2048 canvas (96 - 340)
-  highlightColor: string; // Hex color for highlight pill/box (text is always #FFFFFF)
+  highlightColor: string; // Hex color for highlight pill/box (text color auto-adapts)
   autoHighlightOnUpload: boolean;
 }
 
-export interface VideoDraft extends MediaTransformPrefs {
+export interface VideoDraft extends MediaTransformPrefs, BackgroundPrefs {
   scriptText: string;
   subtitleText: string;
   syncOffsetMs: number; // -5000 to +5000 ms
@@ -56,7 +70,7 @@ export interface VideoDraft extends MediaTransformPrefs {
   enableDriftExit: boolean;
   wordsPerChunk: WordsPerChunk;
   showMicGraphic: boolean;
-  highlightColor: string; // Hex color for highlight pill/box (text is always #FFFFFF)
+  highlightColor: string; // Hex color for highlight pill/box (text color auto-adapts)
   autoHighlightOnUpload: boolean;
 }
 
@@ -145,6 +159,17 @@ export const DEFAULT_MEDIA_PREFS: MediaTransformPrefs = {
   mediaKind: null,
 };
 
+export const DEFAULT_BACKGROUND_PREFS: BackgroundPrefs = {
+  bgPresetId: 'grad-light-yellow',
+  bgCustomTintMode: 'dark',
+  bgDim: 0.35,
+  bgBlur: 0,
+  bgVignette: false,
+  contrastMode: 'auto',
+  textShadow: 'none',
+  cardFrame: true,
+};
+
 export const DEFAULT_CARD_DRAFT: CardDraft = {
   text: 'কিছু কথা খুব ==নীরবে== মনে গেঁথে যায়, যা কখনো *ভুলে যাওয়া* যায় না।\n\nSilence often speaks louder than a thousand words.',
   font: 'ador',
@@ -156,6 +181,7 @@ export const DEFAULT_CARD_DRAFT: CardDraft = {
   highlightColor: '#B45309',
   autoHighlightOnUpload: true,
   ...DEFAULT_MEDIA_PREFS,
+  ...DEFAULT_BACKGROUND_PREFS,
 };
 
 export const DEFAULT_VIDEO_DRAFT: VideoDraft = {
@@ -192,6 +218,7 @@ Every quiet step carries ==meaning== forward`,
   highlightColor: '#1F2937',
   autoHighlightOnUpload: true,
   ...DEFAULT_MEDIA_PREFS,
+  ...DEFAULT_BACKGROUND_PREFS,
 };
 
 export interface AlignedWordTiming {

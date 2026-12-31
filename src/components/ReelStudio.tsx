@@ -34,6 +34,7 @@ import type { ActiveLogoAsset } from '../hooks/useLogoAsset';
 import { useMediaAsset } from '../hooks/useMediaAsset';
 import {
   MOTION_PRESET_OPTIONS,
+  type BackgroundPrefs,
   type FontChoice,
   type LogoPrefs,
   type MediaTransformPrefs,
@@ -59,11 +60,11 @@ import {
 } from '../utils/standaloneGemini';
 import { formatTimeShort, parseSubtitles } from '../utils/subtitleParser';
 import { stripHighlightMarkers } from '../utils/textParser';
+import { BackgroundStudioPanel } from './BackgroundStudioPanel';
 import { ExportProgressModal, type ExportModalPhase } from './ExportProgressModal';
 import { HighlightColorPicker } from './HighlightColorPicker';
 import { HighlightWordBar } from './HighlightWordBar';
 import { LogoSetupPanel } from './LogoSetupPanel';
-import { MediaLayerPanel } from './MediaLayerPanel';
 import { MobileDrawerBar, type MobileTabId } from './MobileDrawerBar';
 
 const WORDS_PER_CHUNK_OPTIONS: Array<{ value: WordsPerChunk; label: string }> = [
@@ -114,13 +115,6 @@ interface AudioGraph {
   analyser: AnalyserNode;
   destination: MediaStreamAudioDestinationNode;
 }
-
-const SURFACE_OPTIONS: Array<{ value: SurfaceChoice; label: string; swatch: string }> = [
-  { value: 'soft', label: 'Yellow', swatch: '#FEF9C3' },
-  { value: 'cream', label: 'Cream', swatch: '#FFFBEB' },
-  { value: 'white', label: 'White', swatch: '#FFFFFF' },
-  { value: 'dark', label: 'Ink', swatch: '#1F2937' },
-];
 
 function pickSupportedVideoMimeType(): string {
   if (typeof MediaRecorder === 'undefined') return '';
@@ -248,8 +242,21 @@ export function ReelStudio({
   );
 
   const updateMediaPrefs = useCallback(
-    (patch: Partial<MediaTransformPrefs>) => {
+    (patch: Partial<MediaTransformPrefs & BackgroundPrefs>) => {
       onChange({ ...draftRef.current, ...patch });
+    },
+    [onChange]
+  );
+
+  const handleApplyShuffle = useCallback(
+    (next: { bgPresetId: string; highlightColor: string; surface: SurfaceChoice }) => {
+      onChange({
+        ...draftRef.current,
+        bgPresetId: next.bgPresetId,
+        highlightColor: next.highlightColor,
+        surface: next.surface,
+        contrastMode: 'auto',
+      });
     },
     [onChange]
   );
@@ -1400,7 +1407,7 @@ export function ReelStudio({
         )}
       </div>
 
-      {/* Font, Surface, Text Size & Mic */}
+      {/* Font, Text Size & Mic */}
       <div className="space-y-3 pt-1 border-t border-[#FDE047]/80">
         <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
           {(['ador', 'hind'] as FontChoice[]).map((fontOption) => {
@@ -1415,29 +1422,6 @@ export function ReelStudio({
                 }`}
               >
                 {fontOption === 'ador' ? 'Ador Noirrit' : 'Hind Siliguri'}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
-          {SURFACE_OPTIONS.map((opt) => {
-            const active = draft.surface === opt.value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => updateField('surface', opt.value)}
-                className={`h-8 rounded-lg text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-all cursor-pointer whitespace-nowrap ${
-                  active ? 'bg-[#1F2937] text-[#FEFCE8]' : 'text-[#4B5563] hover:text-[#1F2937]'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className="w-2.5 h-2.5 rounded-full border border-black/20 shrink-0"
-                  style={{ backgroundColor: opt.swatch }}
-                />
-                <span>{opt.label}</span>
               </button>
             );
           })}
@@ -1486,6 +1470,24 @@ export function ReelStudio({
 
   const mediaSection = (
     <div className="space-y-5">
+      <BackgroundStudioPanel
+        mode="reel"
+        prefs={draft}
+        asset={media.asset}
+        highlightColor={draft.highlightColor}
+        isRemovingBg={media.isRemovingBg}
+        bgProgress={media.bgProgress}
+        bgStatusNote={media.bgStatusNote}
+        onUpdatePrefs={updateMediaPrefs}
+        onApplyShuffle={handleApplyShuffle}
+        onSelectFile={(file) => void media.selectFile(file)}
+        onRemoveMedia={media.clearMedia}
+        onRemoveBackground={media.removeBackground}
+        onRestoreOriginal={() => void media.restoreOriginal()}
+      />
+
+      <hr className="border-[#FDE047]/80" />
+
       <LogoSetupPanel
         prefs={logoPrefs}
         asset={logoAsset}
@@ -1497,21 +1499,6 @@ export function ReelStudio({
         onRemoveLogo={onRemoveLogo}
         onRemoveBackground={onRemoveLogoBackground}
         onRestoreOriginal={onRestoreOriginalLogo}
-      />
-
-      <hr className="border-[#FDE047]/80" />
-
-      <MediaLayerPanel
-        prefs={draft}
-        asset={media.asset}
-        isRemovingBg={media.isRemovingBg}
-        bgProgress={media.bgProgress}
-        bgStatusNote={media.bgStatusNote}
-        onUpdatePrefs={updateMediaPrefs}
-        onSelectFile={(file) => void media.selectFile(file)}
-        onRemoveMedia={media.clearMedia}
-        onRemoveBackground={media.removeBackground}
-        onRestoreOriginal={() => void media.restoreOriginal()}
       />
     </div>
   );

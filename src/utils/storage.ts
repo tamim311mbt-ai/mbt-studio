@@ -1,9 +1,13 @@
 import {
+  DEFAULT_BACKGROUND_PREFS,
   DEFAULT_CARD_DRAFT,
   DEFAULT_LOGO_PREFS,
   DEFAULT_VIDEO_DRAFT,
   type AlignChoice,
+  type BackgroundPrefs,
+  type BgTintMode,
   type CardDraft,
+  type ContrastMode,
   type FontChoice,
   type LogoPrefs,
   type MediaKind,
@@ -12,9 +16,11 @@ import {
   type MotionMode,
   type MotionPreset,
   type SurfaceChoice,
+  type TextShadowMode,
   type VideoDraft,
   type WordsPerChunk,
 } from '../types';
+import { surfaceToDefaultPresetId } from './backgroundEngine';
 
 export const CARD_DRAFT_KEY = 'cardDraft';
 export const VIDEO_DRAFT_KEY = 'videoDraft';
@@ -37,6 +43,9 @@ const MOTION_PRESET_VALUES: ReadonlySet<string> = new Set<MotionPreset>([
 ]);
 const PLACEMENT_VALUES: ReadonlySet<string> = new Set<MediaPlacement>(['background', 'overlay']);
 const MEDIA_KIND_VALUES: ReadonlySet<string> = new Set<MediaKind>(['image', 'video']);
+const CONTRAST_MODE_VALUES: ReadonlySet<string> = new Set<ContrastMode>(['auto', 'dark', 'light']);
+const TINT_MODE_VALUES: ReadonlySet<string> = new Set<BgTintMode>(['dark', 'light']);
+const SHADOW_MODE_VALUES: ReadonlySet<string> = new Set<TextShadowMode>(['none', 'soft']);
 const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
 
 function sanitizeWordsPerChunk(value: unknown): WordsPerChunk {
@@ -94,6 +103,37 @@ function sanitizeMediaPrefs(
   };
 }
 
+function sanitizeBackgroundPrefs(
+  parsed: Record<string, unknown>,
+  surfaceFallback: SurfaceChoice
+): BackgroundPrefs {
+  return {
+    bgPresetId:
+      typeof parsed.bgPresetId === 'string' && parsed.bgPresetId.trim()
+        ? parsed.bgPresetId.trim()
+        : surfaceToDefaultPresetId(surfaceFallback),
+    bgCustomTintMode: TINT_MODE_VALUES.has(String(parsed.bgCustomTintMode))
+      ? (parsed.bgCustomTintMode as BgTintMode)
+      : DEFAULT_BACKGROUND_PREFS.bgCustomTintMode,
+    bgDim: clampNumber(parsed.bgDim, 0, 0.8, DEFAULT_BACKGROUND_PREFS.bgDim),
+    bgBlur: clampNumber(parsed.bgBlur, 0, 16, DEFAULT_BACKGROUND_PREFS.bgBlur),
+    bgVignette:
+      typeof parsed.bgVignette === 'boolean'
+        ? parsed.bgVignette
+        : DEFAULT_BACKGROUND_PREFS.bgVignette,
+    contrastMode: CONTRAST_MODE_VALUES.has(String(parsed.contrastMode))
+      ? (parsed.contrastMode as ContrastMode)
+      : DEFAULT_BACKGROUND_PREFS.contrastMode,
+    textShadow: SHADOW_MODE_VALUES.has(String(parsed.textShadow))
+      ? (parsed.textShadow as TextShadowMode)
+      : DEFAULT_BACKGROUND_PREFS.textShadow,
+    cardFrame:
+      typeof parsed.cardFrame === 'boolean'
+        ? parsed.cardFrame
+        : DEFAULT_BACKGROUND_PREFS.cardFrame,
+  };
+}
+
 /**
  * Safely parse stored cardDraft.
  * Legacy fields such as `title`, `heading`, `subtitle`, `footer`, or `credit`
@@ -124,6 +164,10 @@ export function loadCardDraft(): CardDraft {
           ? parsed.autoHighlightOnUpload
           : DEFAULT_CARD_DRAFT.autoHighlightOnUpload,
       ...sanitizeMediaPrefs(parsed, DEFAULT_CARD_DRAFT),
+      ...sanitizeBackgroundPrefs(
+        parsed,
+        sanitizeSurface(parsed.surface ?? parsed.theme, DEFAULT_CARD_DRAFT.surface)
+      ),
     };
   } catch {
     return { ...DEFAULT_CARD_DRAFT };
@@ -151,6 +195,14 @@ export function saveCardDraft(draft: CardDraft): void {
       autoRemoveBg: draft.autoRemoveBg,
       mediaName: draft.mediaName,
       mediaKind: draft.mediaKind,
+      bgPresetId: draft.bgPresetId,
+      bgCustomTintMode: draft.bgCustomTintMode,
+      bgDim: clampNumber(draft.bgDim, 0, 0.8, DEFAULT_BACKGROUND_PREFS.bgDim),
+      bgBlur: clampNumber(draft.bgBlur, 0, 16, DEFAULT_BACKGROUND_PREFS.bgBlur),
+      bgVignette: draft.bgVignette,
+      contrastMode: draft.contrastMode,
+      textShadow: draft.textShadow,
+      cardFrame: draft.cardFrame,
     };
     window.localStorage.setItem(CARD_DRAFT_KEY, JSON.stringify(sanitized));
   } catch {
@@ -211,6 +263,10 @@ export function loadVideoDraft(): VideoDraft {
           ? parsed.autoHighlightOnUpload
           : DEFAULT_VIDEO_DRAFT.autoHighlightOnUpload,
       ...sanitizeMediaPrefs(parsed, DEFAULT_VIDEO_DRAFT),
+      ...sanitizeBackgroundPrefs(
+        parsed,
+        sanitizeSurface(parsed.surface ?? parsed.theme, DEFAULT_VIDEO_DRAFT.surface)
+      ),
     };
   } catch {
     return { ...DEFAULT_VIDEO_DRAFT };
@@ -243,6 +299,14 @@ export function saveVideoDraft(draft: VideoDraft): void {
       autoRemoveBg: draft.autoRemoveBg,
       mediaName: draft.mediaName,
       mediaKind: draft.mediaKind,
+      bgPresetId: draft.bgPresetId,
+      bgCustomTintMode: draft.bgCustomTintMode,
+      bgDim: clampNumber(draft.bgDim, 0, 0.8, DEFAULT_BACKGROUND_PREFS.bgDim),
+      bgBlur: clampNumber(draft.bgBlur, 0, 16, DEFAULT_BACKGROUND_PREFS.bgBlur),
+      bgVignette: draft.bgVignette,
+      contrastMode: draft.contrastMode,
+      textShadow: draft.textShadow,
+      cardFrame: draft.cardFrame,
     };
     window.localStorage.setItem(VIDEO_DRAFT_KEY, JSON.stringify(sanitized));
   } catch {
