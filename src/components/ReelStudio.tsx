@@ -52,7 +52,10 @@ import { buildReelBursts, findActiveBurst } from '../utils/reelChunks';
 import { drawReelFrame, REEL_HEIGHT, REEL_WIDTH } from '../utils/reelRenderer';
 import { downloadBlob, shareOrDownloadBlob } from '../utils/share';
 import { formatShortClock } from '../utils/srtFormat';
-import { generateVoiceAndCaptionsInBrowser } from '../utils/standaloneGemini';
+import {
+  generateVoiceAndCaptionsInBrowser,
+  splitScriptIntoChunks,
+} from '../utils/standaloneGemini';
 import { formatTimeShort, parseSubtitles } from '../utils/subtitleParser';
 import { stripHighlightMarkers } from '../utils/textParser';
 import { HighlightColorPicker } from './HighlightColorPicker';
@@ -275,7 +278,8 @@ export function ReelStudio({
     const words = trimmed ? trimmed.split(/\s+/).length : 0;
     const chars = draft.scriptText.length;
     const estSec = words > 0 ? Math.max(2, Math.round(words / 2.2)) : 0;
-    return { words, chars, estSec };
+    const parts = trimmed ? splitScriptIntoChunks(trimmed).length : 0;
+    return { words, chars, estSec, parts };
   }, [draft.scriptText]);
 
   const cueEndDuration = useMemo(() => {
@@ -620,8 +624,11 @@ export function ReelStudio({
         : result.srt;
 
       updateField('subtitleText', nextSubtitleText);
+      const partCount = splitScriptIntoChunks(trimmedScript).length;
       showFeedback(
-        `Generated ${formatShortClock(result.durationMs)} voiceover · ${result.cues.length} cues`
+        partCount > 1
+          ? `Generated ${formatShortClock(result.durationMs)} (${partCount} parts) · ${result.cues.length} cues`
+          : `Generated ${formatShortClock(result.durationMs)} voiceover · ${result.cues.length} cues`
       );
     } catch (err: unknown) {
       const msg =
@@ -1129,6 +1136,7 @@ export function ReelStudio({
               <span>
                 {scriptMetrics.words} words · {scriptMetrics.chars} chars · ~
                 {formatShortClock(scriptMetrics.estSec * 1000)}
+                {scriptMetrics.parts > 1 ? ` · ${scriptMetrics.parts} parts (auto-stitched)` : ''}
               </span>
               <span>{savedApiKey ? 'API Key: Connected' : 'API Key: Not Connected'}</span>
             </div>

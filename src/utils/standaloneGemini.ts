@@ -1,5 +1,9 @@
 import type { AlignedSubtitleCue, StudioGenerationResponse } from '../types';
-import { decodeAudioBlobWithWebAudio, type SpeechInterval } from './audioAnalysis';
+import {
+  analyzeFloatSamples,
+  decodeAudioBlobWithWebAudio,
+  type SpeechInterval,
+} from './audioAnalysis';
 import {
   buildAudioSyncedSrtPrompt,
   buildProportionalFallbackCues,
@@ -15,6 +19,12 @@ const CHARON_VOICE_NAME = 'Charon';
 const CHARON_LANGUAGE_CODE = 'bn-BD';
 const CHARON_STYLE_PROMPT_PREFIX =
   'Speak in pure, authentic Bangladeshi Standard Bengali (প্রমিত বাংলা) with a natural Dhaka pronunciation. Strictly avoid any Kolkata/West Bengal accent, Indian Bengali intonation, or Western/English phonetic accent. Pronounce every Bengali vowel, consonant, and conjunct (যুক্তবর্ণ) clearly and natively like an educated Bangladeshi documentary host. Use a deep bass male voice, speaking like a serious, analytical, investigative documentary narrator (like Decode Bangla) with measured, authoritative pacing and deliberate pauses at dari (।), commas, and paragraph breaks:\n\n';
+
+const INTER_CHUNK_PAUSE_MS = 260;
+const SINGLE_CHUNK_MAX_WORDS = 95;
+const TARGET_CHUNK_MAX_WORDS = 80;
+const MIN_TRAILING_CHUNK_WORDS = 24;
+const MAX_MERGED_CHUNK_WORDS = 108;
 
 const MAX_RETRIES = 3;
 const BASE_RETRY_DELAY_MS = 2000;
@@ -277,9 +287,65 @@ function downsampleWavBytes(wavBytes: Uint8Array): Uint8Array {
   return buildWavBytes(outPcm, Math.round(parsed.sampleRate / 2), 1, 16);
 }
 
-function splitScriptIntoChunks(script: string, maxChunkLength = 2400): string[] {
+function countWords(text: string): number {
+  const matches = text.trim().match(/\S+/g);
+  return matches ? matches.length : 0;
+}
+
+function splitLongSegmentByWords(segment: string, maxWords: number): string[] {
+  const words = segment.trim().split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) return [segment.trim()];
+  const count = Math.ceil(words.length / maxWords);
+  const perChunk = Math.ceil(words.length / count);
+  const out: string[] = [];
+  for (let i = 0; i < words.length; i += perChunk) {
+    out.push(words.slice(i, i + perChunk).join(' '));
+  }
+  return out;
+}
+
+function splitParagraphIntoUnits(paragraph: string, targetMaxWords: number): string[] {
+  if (countWords(paragraph) <= targetMaxWords) {
+    return [paragraph];
+  }
+  const sentences = paragraph
+    .split(/(?<=[।?!.])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const units: string[] = [];
+  for (const sentence of sentences) {
+    if (countWords(sentence) <= SINGLE_CHUNK_MAX_WORDS) {
+      units.push(sentence);
+    } else {
+      const clauses = sentence
+        .split(/(?<=[,;—–:])\s+/)
+        .map((c) => c.trim())
+        .filter(Boolean);
+      for (const clause of clauses) {
+        if (countWords(clause) <= SINGLE_CHUNK_MAX_WORDS) {
+          units.push(clause);
+        } else {
+          units.push(...splitLongSegmentByWords(clause, targetMaxWords));
+        }
+      }
+    }
+  }
+  return units;
+}
+
+/**
+ * Split long narration scripts at paragraph, sentence, or clause boundaries into
+ * balanced ~60–90 word chunks (~30–45s each). Keeps short scripts as a single chunk.
+ */
+export function splitScriptIntoChunks(
+  script: string,
+  targetMaxWords = TARGET_CHUNK_MAX_WORDS,
+  singleChunkMaxWords = SINGLE_CHUNK_MAX_WORDS
+): string[] {
   const cleaned = script.replace(/\r\n/g, '\n').trim();
-  if (cleaned.length <= maxChunkLength) {
+  if (!cleaned) return [];
+  if (countWords(cleaned) <= singleChunkMaxWords) {
     return [cleaned];
   }
 
@@ -290,35 +356,146 @@ function splitScriptIntoChunks(script: string, maxChunkLength = 2400): string[] 
 
   const chunks: string[] = [];
   let current = '';
+  let currentWords = 0;
+
+  const flush = () => {
+    const trimmed = current.trim();
+    if (trimmed) {
+      chunks.push(trimmed);
+    }
+    current = '';
+    currentWords = 0;
+  };
 
   for (const paragraph of paragraphs) {
-    if (paragraph.length > maxChunkLength) {
-      if (current) {
-        chunks.push(current.trim());
-        current = '';
+    const pWords = countWords(paragraph);
+    if (pWords <= targetMaxWords) {
+      if (current && currentWords + pWords > targetMaxWords) {
+        flush();
       }
-      const sentences = paragraph.split(/(?<=[।?!.])\s+/);
-      for (const sentence of sentences) {
-        if ((current + ' ' + sentence).trim().length > maxChunkLength && current) {
-          chunks.push(current.trim());
-          current = sentence;
-        } else {
-          current = current ? `${current} ${sentence}` : sentence;
-        }
-      }
-    } else if ((current + '\n' + paragraph).trim().length > maxChunkLength && current) {
-      chunks.push(current.trim());
-      current = paragraph;
-    } else {
       current = current ? `${current}\n${paragraph}` : paragraph;
+      currentWords += pWords;
+      continue;
+    }
+
+    const units = splitParagraphIntoUnits(paragraph, targetMaxWords);
+    for (let u = 0; u < units.length; u++) {
+      const unit = units[u];
+      const uWords = countWords(unit);
+      if (current && currentWords + uWords > targetMaxWords) {
+        flush();
+      }
+      const sep = current ? (u === 0 ? '\n' : ' ') : '';
+      current = current ? `${current}${sep}${unit}` : unit;
+      currentWords += uWords;
+    }
+  }
+  flush();
+
+  // Merge tiny trailing orphan chunk back into the previous chunk if still manageable
+  if (chunks.length >= 2) {
+    const lastIdx = chunks.length - 1;
+    const lastWords = countWords(chunks[lastIdx]);
+    const prevWords = countWords(chunks[lastIdx - 1]);
+    if (lastWords < MIN_TRAILING_CHUNK_WORDS && prevWords + lastWords <= MAX_MERGED_CHUNK_WORDS) {
+      chunks[lastIdx - 1] = `${chunks[lastIdx - 1]}\n${chunks[lastIdx]}`;
+      chunks.pop();
     }
   }
 
-  if (current.trim()) {
-    chunks.push(current.trim());
+  return chunks;
+}
+
+/**
+ * Convert a parsed PCM chunk into interleaved 16-bit PCM matching the canonical
+ * sample rate and channel count so stitched audio has zero speed or pitch drift.
+ */
+function normalizeChunkPcmToCanonical(
+  chunk: ParsedPcm,
+  targetSampleRate: number,
+  targetChannels: number
+): Int16Array {
+  const srcChannels = Math.max(1, chunk.channels || 1);
+  const srcRate = Math.max(8000, chunk.sampleRate || targetSampleRate);
+  const srcBytesPerSample = chunk.bitsPerSample === 8 ? 1 : 2;
+  const srcFrames = Math.floor(chunk.pcmData.length / (srcBytesPerSample * srcChannels));
+  if (srcFrames === 0) return new Int16Array(0);
+
+  const view = new DataView(
+    chunk.pcmData.buffer,
+    chunk.pcmData.byteOffset,
+    chunk.pcmData.byteLength
+  );
+
+  const readSample = (frameIdx: number, ch: number): number => {
+    const clampedCh = Math.min(ch, srcChannels - 1);
+    const offset = (frameIdx * srcChannels + clampedCh) * srcBytesPerSample;
+    if (srcBytesPerSample === 1) {
+      return ((view.getUint8(offset) - 128) / 128) * 32767;
+    }
+    return view.getInt16(offset, true);
+  };
+
+  const outFrames =
+    srcRate === targetSampleRate
+      ? srcFrames
+      : Math.max(1, Math.round((srcFrames * targetSampleRate) / srcRate));
+
+  const out = new Int16Array(outFrames * targetChannels);
+
+  for (let i = 0; i < outFrames; i++) {
+    const srcPos = srcRate === targetSampleRate ? i : (i * srcRate) / targetSampleRate;
+    const f0 = Math.min(srcFrames - 1, Math.floor(srcPos));
+    const f1 = Math.min(srcFrames - 1, f0 + 1);
+    const frac = srcPos - f0;
+
+    for (let ch = 0; ch < targetChannels; ch++) {
+      let val0: number;
+      let val1: number;
+      if (srcChannels === 1 || targetChannels === srcChannels) {
+        val0 = readSample(f0, ch);
+        val1 = readSample(f1, ch);
+      } else {
+        // Downmix multi-channel source cleanly to mono
+        let sum0 = 0;
+        let sum1 = 0;
+        for (let sc = 0; sc < srcChannels; sc++) {
+          sum0 += readSample(f0, sc);
+          sum1 += readSample(f1, sc);
+        }
+        val0 = sum0 / srcChannels;
+        val1 = sum1 / srcChannels;
+      }
+      const interpolated = val0 + (val1 - val0) * frac;
+      out[i * targetChannels + ch] = Math.max(-32768, Math.min(32767, Math.round(interpolated)));
+    }
   }
 
-  return chunks;
+  return out;
+}
+
+function int16ToMonoFloat32(pcm: Int16Array, channels: number): Float32Array {
+  const frames = Math.floor(pcm.length / Math.max(1, channels));
+  const mono = new Float32Array(frames);
+  for (let i = 0; i < frames; i++) {
+    if (channels <= 1) {
+      mono[i] = pcm[i] / 32768;
+    } else {
+      let sum = 0;
+      for (let ch = 0; ch < channels; ch++) {
+        sum += pcm[i * channels + ch];
+      }
+      mono[i] = sum / (channels * 32768);
+    }
+  }
+  return mono;
+}
+
+function isAuthOrKeyError(err: unknown): boolean {
+  if (err instanceof GeminiHttpError) {
+    return err.httpStatus === 400 || err.httpStatus === 401 || err.httpStatus === 403;
+  }
+  return false;
 }
 
 async function callGeminiRestOnce(
@@ -590,97 +767,232 @@ export async function generateVoiceAndCaptionsInBrowser(
   onProgress: (message: string) => void
 ): Promise<StudioGenerationResponse> {
   const chunks = splitScriptIntoChunks(script);
-  const parsedChunks: ParsedPcm[] = [];
+  if (chunks.length === 0) {
+    throw new Error('Enter your Bengali narration script to generate voiceover and captions.');
+  }
 
-  for (let i = 0; i < chunks.length; i++) {
+  const totalParts = chunks.length;
+  const isMultiPart = totalParts > 1;
+
+  let canonicalSampleRate = 24000;
+  let canonicalChannels = 1;
+  let silenceFrames = 0;
+
+  const stitchedPcmChunks: Int16Array[] = [];
+  const allOffsetCues: AlignedSubtitleCue[] = [];
+  let cumulativeFrames = 0;
+  let prevGlobalEndMs = 0;
+  let usedCaptionModel = PRIMARY_SRT_MODEL;
+
+  for (let i = 0; i < totalParts; i++) {
+    const chunkText = chunks[i];
+    const partLabel = isMultiPart ? `part ${i + 1}/${totalParts}` : '';
+    const bnPartLabel = isMultiPart ? `অংশ ${i + 1}/${totalParts}` : '';
+
+    const partProgress = (msg: string) => {
+      if (isMultiPart) {
+        onProgress(`Generating ${partLabel} · ${msg}`);
+      } else {
+        onProgress(msg);
+      }
+    };
+
     onProgress(
-      chunks.length > 1
-        ? `Synthesizing Charon voiceover (${i + 1}/${chunks.length})...`
+      isMultiPart
+        ? `Generating ${partLabel} (Voice) · ${bnPartLabel} ভয়েস তৈরি হচ্ছে...`
         : 'Synthesizing Charon voiceover...'
     );
-    parsedChunks.push(await synthesizeTtsChunkBrowser(chunks[i], apiKey, onProgress));
-  }
 
-  const sampleRate = parsedChunks[0]?.sampleRate || 24000;
-  const channels = parsedChunks[0]?.channels || 1;
-  const bitsPerSample = parsedChunks[0]?.bitsPerSample || 16;
+    const rawParsed = await synthesizeTtsChunkBrowser(chunkText, apiKey, partProgress);
 
-  const bytesPerMs = (sampleRate * channels * (bitsPerSample / 8)) / 1000;
-  const silenceLen = Math.round(280 * bytesPerMs);
-  const totalPcmLen =
-    parsedChunks.reduce((sum, c) => sum + c.pcmData.length, 0) +
-    Math.max(0, parsedChunks.length - 1) * silenceLen;
-
-  const combinedPcm = new Uint8Array(totalPcmLen);
-  let offset = 0;
-  parsedChunks.forEach((chunk, index) => {
-    if (index > 0) {
-      offset += silenceLen;
+    if (i === 0) {
+      canonicalSampleRate = rawParsed.sampleRate || 24000;
+      canonicalChannels = Math.max(1, Math.min(2, rawParsed.channels || 1));
+      silenceFrames = Math.round((canonicalSampleRate * INTER_CHUNK_PAUSE_MS) / 1000);
     }
-    combinedPcm.set(chunk.pcmData, offset);
-    offset += chunk.pcmData.length;
-  });
 
-  const finalWav = buildWavBytes(combinedPcm, sampleRate, channels, bitsPerSample);
-  const wavBlob = new Blob([finalWav.slice().buffer], { type: 'audio/wav' });
-
-  onProgress('Decoding exact audio duration & speech waveform...');
-  const decoded = await decodeAudioBlobWithWebAudio(wavBlob);
-
-  onProgress('Aligning 3–5 word Bengali captions with zero drift...');
-
-  let cues: AlignedSubtitleCue[];
-  let captionModel = PRIMARY_SRT_MODEL;
-
-  try {
-    cues = await alignSubtitlesWithModelBrowser(
-      PRIMARY_SRT_MODEL,
-      apiKey,
-      script,
-      finalWav,
-      decoded.durationMs,
-      decoded.durationSec,
-      decoded.firstSpeechMs,
-      decoded.lastSpeechMs,
-      decoded.speechIntervals,
-      onProgress
+    const normalizedPcm = normalizeChunkPcmToCanonical(
+      rawParsed,
+      canonicalSampleRate,
+      canonicalChannels
     );
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const isModelUnavailable =
-      msg.includes('404') ||
-      msg.toLowerCase().includes('no longer available') ||
-      msg.toLowerCase().includes('not_found');
+    const chunkFrames = Math.floor(normalizedPcm.length / canonicalChannels);
+    const chunkWavBytes = new Uint8Array(
+      normalizedPcm.buffer,
+      normalizedPcm.byteOffset,
+      normalizedPcm.byteLength
+    );
+    const chunkWav = buildWavBytes(chunkWavBytes, canonicalSampleRate, canonicalChannels, 16);
+    const chunkBlob = new Blob([chunkWav.slice().buffer], { type: 'audio/wav' });
 
-    if (isModelUnavailable) {
-      captionModel = FALLBACK_SRT_MODEL;
-      cues = await alignSubtitlesWithModelBrowser(
-        FALLBACK_SRT_MODEL,
+    // Analyze exact acoustic metrics for this chunk directly from its decoded WAV
+    const chunkMetrics = await decodeAudioBlobWithWebAudio(chunkBlob);
+    const exactChunkDurationMs = Math.max(1, Math.round((chunkFrames / canonicalSampleRate) * 1000));
+    const chunkOffsetMs = (cumulativeFrames / canonicalSampleRate) * 1000;
+    const chunkEndLimitMs = ((cumulativeFrames + chunkFrames) / canonicalSampleRate) * 1000;
+
+    onProgress(
+      isMultiPart
+        ? `Aligning ${partLabel} (Captions) · ${bnPartLabel} সাবটাইটেল সিঙ্ক হচ্ছে...`
+        : 'Aligning 3–5 word Bengali captions with zero drift...'
+    );
+
+    let chunkCues: AlignedSubtitleCue[];
+    try {
+      chunkCues = await alignSubtitlesWithModelBrowser(
+        PRIMARY_SRT_MODEL,
         apiKey,
-        script,
-        finalWav,
-        decoded.durationMs,
-        decoded.durationSec,
-        decoded.firstSpeechMs,
-        decoded.lastSpeechMs,
-        decoded.speechIntervals,
-        onProgress
+        chunkText,
+        chunkWav,
+        exactChunkDurationMs,
+        exactChunkDurationMs / 1000,
+        chunkMetrics.firstSpeechMs,
+        Math.min(exactChunkDurationMs, chunkMetrics.lastSpeechMs),
+        chunkMetrics.speechIntervals.map((iv) => ({
+          startMs: Math.min(exactChunkDurationMs, iv.startMs),
+          endMs: Math.min(exactChunkDurationMs, iv.endMs),
+        })),
+        partProgress
       );
-    } else {
-      throw err;
+    } catch (err: unknown) {
+      if (isAuthOrKeyError(err)) {
+        throw err;
+      }
+
+      const msg = err instanceof Error ? err.message : String(err);
+      const isModelUnavailable =
+        msg.includes('404') ||
+        msg.toLowerCase().includes('no longer available') ||
+        msg.toLowerCase().includes('not_found');
+
+      if (isModelUnavailable) {
+        usedCaptionModel = FALLBACK_SRT_MODEL;
+        try {
+          chunkCues = await alignSubtitlesWithModelBrowser(
+            FALLBACK_SRT_MODEL,
+            apiKey,
+            chunkText,
+            chunkWav,
+            exactChunkDurationMs,
+            exactChunkDurationMs / 1000,
+            chunkMetrics.firstSpeechMs,
+            Math.min(exactChunkDurationMs, chunkMetrics.lastSpeechMs),
+            chunkMetrics.speechIntervals,
+            partProgress
+          );
+        } catch (fallbackErr: unknown) {
+          if (isAuthOrKeyError(fallbackErr)) throw fallbackErr;
+          chunkCues = buildProportionalFallbackCues(
+            chunkText,
+            exactChunkDurationMs,
+            chunkMetrics.speechIntervals,
+            chunkMetrics.firstSpeechMs,
+            Math.min(exactChunkDurationMs, chunkMetrics.lastSpeechMs)
+          );
+        }
+      } else {
+        // Keep already-generated audio parts intact on a persistent alignment spike
+        chunkCues = buildProportionalFallbackCues(
+          chunkText,
+          exactChunkDurationMs,
+          chunkMetrics.speechIntervals,
+          chunkMetrics.firstSpeechMs,
+          Math.min(exactChunkDurationMs, chunkMetrics.lastSpeechMs)
+        );
+      }
+    }
+
+    // Shift every cue AND word timestamp by exact cumulative duration of prior chunks
+    for (const cue of chunkCues) {
+      const shiftedStart = Math.max(
+        prevGlobalEndMs,
+        Math.min(Math.round(chunkEndLimitMs) - 20, Math.round(chunkOffsetMs + cue.startMs))
+      );
+      const shiftedEnd = Math.max(
+        shiftedStart + 20,
+        Math.min(Math.round(chunkEndLimitMs), Math.round(chunkOffsetMs + cue.endMs))
+      );
+      if (shiftedStart >= shiftedEnd) continue;
+
+      let shiftedWords = cue.words;
+      if (cue.words && cue.words.length > 0) {
+        let wordCursor = shiftedStart;
+        const mappedWords: NonNullable<AlignedSubtitleCue['words']> = [];
+        for (const w of cue.words) {
+          const wStart = Math.max(
+            wordCursor,
+            Math.min(shiftedEnd - 10, Math.round(chunkOffsetMs + w.startMs))
+          );
+          const wEnd = Math.max(
+            wStart + 10,
+            Math.min(shiftedEnd, Math.round(chunkOffsetMs + w.endMs))
+          );
+          if (wStart < wEnd) {
+            mappedWords.push({ text: w.text, startMs: wStart, endMs: wEnd });
+            wordCursor = wEnd;
+          }
+        }
+        shiftedWords = mappedWords.length > 0 ? mappedWords : undefined;
+      }
+
+      allOffsetCues.push({
+        index: allOffsetCues.length + 1,
+        startMs: shiftedStart,
+        endMs: shiftedEnd,
+        text: cue.text,
+        ...(shiftedWords ? { words: shiftedWords } : {}),
+      });
+      prevGlobalEndMs = shiftedEnd;
+    }
+
+    stitchedPcmChunks.push(normalizedPcm);
+    cumulativeFrames += chunkFrames;
+
+    if (i < totalParts - 1 && silenceFrames > 0) {
+      stitchedPcmChunks.push(new Int16Array(silenceFrames * canonicalChannels));
+      cumulativeFrames += silenceFrames;
+      prevGlobalEndMs = Math.max(
+        prevGlobalEndMs,
+        Math.round((cumulativeFrames / canonicalSampleRate) * 1000)
+      );
     }
   }
+
+  onProgress(
+    isMultiPart
+      ? `Stitching ${totalParts} parts into one continuous voiceover...`
+      : 'Finalizing audio waveform...'
+  );
+
+  const totalSamples = cumulativeFrames * canonicalChannels;
+  const stitchedPcm = new Int16Array(totalSamples);
+  let sampleCursor = 0;
+  for (const pcm of stitchedPcmChunks) {
+    stitchedPcm.set(pcm, sampleCursor);
+    sampleCursor += pcm.length;
+  }
+
+  const finalWavBytes = new Uint8Array(
+    stitchedPcm.buffer,
+    stitchedPcm.byteOffset,
+    stitchedPcm.byteLength
+  );
+  const finalWav = buildWavBytes(finalWavBytes, canonicalSampleRate, canonicalChannels, 16);
+
+  const totalDurationSec = Math.max(0.2, cumulativeFrames / canonicalSampleRate);
+  const monoFloat = int16ToMonoFloat32(stitchedPcm, canonicalChannels);
+  const stitchedMetrics = analyzeFloatSamples(monoFloat, canonicalSampleRate, totalDurationSec);
 
   return {
     audioBase64: uint8ArrayToBase64(finalWav),
     mimeType: 'audio/wav',
-    sampleRate,
-    channels,
-    durationMs: decoded.durationMs,
-    waveformPeaks: decoded.waveformPeaks,
-    cues,
-    srt: serializeCuesToSrt(cues),
+    sampleRate: canonicalSampleRate,
+    channels: canonicalChannels,
+    durationMs: Math.round(totalDurationSec * 1000),
+    waveformPeaks: stitchedMetrics.waveformPeaks,
+    cues: allOffsetCues,
+    srt: serializeCuesToSrt(allOffsetCues),
     ttsModel: TTS_MODEL,
-    captionModel,
+    captionModel: usedCaptionModel,
   };
 }
