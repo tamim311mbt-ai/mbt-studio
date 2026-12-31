@@ -169,6 +169,27 @@ export function useMediaAsset({
         );
         onMediaReadyRef.current?.();
       } catch {
+        // Guarantee the original image remains active if background removal fails at runtime
+        try {
+          if (assetRef.current?.originalUrl === targetAsset.originalUrl) {
+            const originalEl = await loadImageElement(targetAsset.originalUrl);
+            if (assetRef.current.activeUrl !== targetAsset.originalUrl) {
+              URL.revokeObjectURL(assetRef.current.activeUrl);
+            }
+            setAsset({
+              ...targetAsset,
+              activeUrl: targetAsset.originalUrl,
+              bgRemoved: false,
+              removalMethod: 'none',
+              width: originalEl.naturalWidth,
+              height: originalEl.naturalHeight,
+            });
+            setMediaElement(originalEl);
+            onMediaReadyRef.current?.();
+          }
+        } catch {
+          // Keep existing in-memory element if re-decode fails
+        }
         setBgStatusNote('Background removal failed. Original image kept.');
       } finally {
         setIsRemovingBg(false);

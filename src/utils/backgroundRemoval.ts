@@ -175,6 +175,7 @@ export async function removeImageBackgroundClientSide(
 
     const blob = await removeFn(sourceUrl, {
       debug: false,
+      device: 'cpu',
       model: 'isnet_fp16',
       output: {
         format: 'image/png',

@@ -4,11 +4,9 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({command}) => {
   return {
-    base:
-      process.env.VITE_BASE_PATH ||
-      (process.env.GITHUB_ACTIONS === 'true' ? '/mbt-studio/' : './'),
+    base: process.env.VITE_BASE_PATH || (command === 'build' ? '/mbt-studio/' : '/'),
     plugins: [
       react(),
       tailwindcss(),
@@ -31,10 +29,16 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      rolldownOptions: {
+        external: ['onnxruntime-web/webgpu'],
+      },
+    },
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+      exclude: ['onnxruntime-web/webgpu'],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],

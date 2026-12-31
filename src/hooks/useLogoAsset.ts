@@ -151,6 +151,23 @@ export function useLogoAsset({ resetToken, onFileNameChange }: UseLogoAssetOptio
           : 'Logo background removed.'
       );
     } catch {
+      try {
+        if (assetRef.current?.originalUrl === current.originalUrl) {
+          const originalEl = await loadImage(current.originalUrl);
+          if (assetRef.current.activeUrl !== current.originalUrl) {
+            URL.revokeObjectURL(assetRef.current.activeUrl);
+          }
+          setLogoAsset({
+            ...current,
+            activeUrl: current.originalUrl,
+            bgRemoved: false,
+            removalMethod: 'none',
+          });
+          setLogoElement(originalEl);
+        }
+      } catch {
+        // Keep existing in-memory element if re-decode fails
+      }
       setLogoNote('Background removal failed. Original logo kept.');
     } finally {
       setIsRemovingLogoBg(false);
