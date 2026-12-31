@@ -1,11 +1,40 @@
-import type { CardDraft } from '../types';
+import type { CardDraft, LogoPrefs } from '../types';
 import { getCanvasFontFamily, waitForFontsReady } from './fonts';
-import { drawRoundedRectPath, parseHighlightSpans, tokenizeSpans, type WordToken } from './textParser';
+import { drawTopRightLogo } from './logoRenderer';
+import {
+  drawMediaLayerToCanvas,
+  getSurfacePalette,
+  type DrawableMediaElement,
+} from './mediaLayer';
+import {
+  drawRoundedRectPath,
+  parseHighlightSpans,
+  tokenizeSpans,
+  type WordToken,
+} from './textParser';
 
 export const CARD_EXPORT_SIZE = 2048;
 
+interface PillMetrics {
+  padX: number;
+  height: number;
+  radius: number;
+  gap: number;
+}
+
+function getPillMetrics(fontSize: number): PillMetrics {
+  return {
+    padX: fontSize * 0.25,
+    height: fontSize * 1.24,
+    radius: fontSize * 0.22,
+    gap: fontSize * 0.14,
+  };
+}
+
 interface MeasuredToken extends WordToken {
-  width: number;
+  textWidth: number;
+  slotWidth: number; // Full reserved horizontal width including pill padding + outer gap
+  pillWidth: number; // Drawn rounded rectangle width (0 for non-highlighted)
 }
 
 interface MeasuredLine {
@@ -13,31 +42,64 @@ interface MeasuredLine {
   width: number;
 }
 
-function getPalette(theme: CardDraft['theme']) {
-  if (theme === 'teal') {
+function measureTokenBox(
+  ctx: CanvasRenderingContext2D,
+  token: WordToken,
+  fontSize: number,
+  fontFamily: string,
+  pill: PillMetrics
+): MeasuredToken {
+  ctx.font = `${token.highlighted ? 700 : 500} ${fontSize}px ${fontFamily}`;
+  const textWidth = ctx.measureText(token.text).width;
+
+  if (token.highlighted && !token.isSpace) {
+    const pillWidth = textWidth + pill.padX * 2;
     return {
-      bg: '#157A7A',
-      text: '#FFFFFF',
-      highlightBg: '#FFFFFF',
-      highlightBandText: '#0E5858',
-      highlightColorText: '#D2F2F2',
+      ...token,
+      textWidth,
+      pillWidth,
+      slotWidth: pillWidth + pill.gap * 2,
     };
   }
+
   return {
-    bg: '#FFFFFF',
-    text: '#0F172A',
-    highlightBg: '#E1F1F1',
-    highlightBandText: '#0D5555',
-    highlightColorText: '#157A7A',
+    ...token,
+    textWidth,
+    pillWidth: 0,
+    slotWidth: textWidth,
   };
 }
 
-function wrapParagraphWithWeights(
+function trimEdgeSpacesAndRecompute(tokens: MeasuredToken[], pill: PillMetrics): MeasuredLine {
+  const cleaned = [...tokens];
+  while (cleaned.length > 0 && cleaned[0].isSpace) {
+    cleaned.shift();
+  }
+  while (cleaned.length > 0 && cleaned[cleaned.length - 1].isSpace) {
+    cleaned.pop();
+  }
+
+  let width = 0;
+  cleaned.forEach((tok, idx) => {
+    if (tok.highlighted && !tok.isSpace) {
+      const leftGap = idx === 0 ? 0 : pill.gap;
+      const rightGap = idx === cleaned.length - 1 ? 0 : pill.gap;
+      width += leftGap + tok.pillWidth + rightGap;
+    } else {
+      width += tok.slotWidth;
+    }
+  });
+
+  return { tokens: cleaned, width: Math.max(0, width) };
+}
+
+function wrapParagraphWithIsolatedPills(
   ctx: CanvasRenderingContext2D,
   text: string,
   maxWidth: number,
   fontSize: number,
-  fontFamily: string
+  fontFamily: string,
+  pill: PillMetrics
 ): MeasuredLine[] {
   if (text.trim().length === 0) {
     return [{ tokens: [], width: 0 }];
@@ -47,66 +109,74 @@ function wrapParagraphWithWeights(
   const rawTokens = tokenizeSpans(spans);
   const lines: MeasuredLine[] = [];
 
-  const measureToken = (token: WordToken): number => {
-    ctx.font = `${token.highlighted ? 700 : 500} ${fontSize}px ${fontFamily}`;
-    return ctx.measureText(token.text).width;
-  };
-
   let currentTokens: MeasuredToken[] = [];
   let currentWidth = 0;
 
   const flushLine = () => {
-    while (currentTokens.length > 0 && currentTokens[currentTokens.length - 1].isSpace) {
-      const removed = currentTokens.pop()!;
-      currentWidth -= removed.width;
-    }
-    lines.push({
-      tokens: currentTokens,
-      width: Math.max(0, currentWidth),
-    });
+    lines.push(trimEdgeSpacesAndRecompute(currentTokens, pill));
     currentTokens = [];
     currentWidth = 0;
   };
 
-  for (const token of rawTokens) {
-    if (token.isSpace && currentTokens.length === 0) {
+  for (const raw of rawTokens) {
+    if (raw.isSpace && currentTokens.length === 0) {
       continue;
     }
 
-    const tokenWidth = measureToken(token);
+    const measured = measureTokenBox(ctx, raw, fontSize, fontFamily, pill);
 
-    if (currentTokens.length > 0 && !token.isSpace && currentWidth + tokenWidth > maxWidth) {
+    // Avoid overflowing line width when adding a non-space token
+    if (
+      currentTokens.length > 0 &&
+      !measured.isSpace &&
+      currentWidth + measured.slotWidth > maxWidth
+    ) {
       flushLine();
     }
 
-    if (currentTokens.length === 0 && !token.isSpace && tokenWidth > maxWidth) {
-      const chars = Array.from(token.text);
+    // Handle very long unbroken words gracefully
+    if (currentTokens.length === 0 && !measured.isSpace && measured.slotWidth > maxWidth) {
+      const chars = Array.from(measured.text);
       let chunk = '';
       for (const ch of chars) {
         const candidate = chunk + ch;
-        ctx.font = `${token.highlighted ? 700 : 500} ${fontSize}px ${fontFamily}`;
-        if (chunk.length > 0 && ctx.measureText(candidate).width > maxWidth) {
-          const w = ctx.measureText(chunk).width;
-          lines.push({
-            tokens: [{ text: chunk, highlighted: token.highlighted, isSpace: false, width: w }],
-            width: w,
-          });
+        const candidateToken = measureTokenBox(
+          ctx,
+          { text: candidate, highlighted: measured.highlighted, isSpace: false },
+          fontSize,
+          fontFamily,
+          pill
+        );
+        if (chunk.length > 0 && candidateToken.slotWidth > maxWidth) {
+          const finalToken = measureTokenBox(
+            ctx,
+            { text: chunk, highlighted: measured.highlighted, isSpace: false },
+            fontSize,
+            fontFamily,
+            pill
+          );
+          lines.push({ tokens: [finalToken], width: finalToken.pillWidth || finalToken.textWidth });
           chunk = ch;
         } else {
           chunk = candidate;
         }
       }
       if (chunk.length > 0) {
-        ctx.font = `${token.highlighted ? 700 : 500} ${fontSize}px ${fontFamily}`;
-        const w = ctx.measureText(chunk).width;
-        currentTokens.push({ text: chunk, highlighted: token.highlighted, isSpace: false, width: w });
-        currentWidth = w;
+        const finalToken = measureTokenBox(
+          ctx,
+          { text: chunk, highlighted: measured.highlighted, isSpace: false },
+          fontSize,
+          fontFamily,
+          pill
+        );
+        currentTokens.push(finalToken);
+        currentWidth = finalToken.slotWidth;
       }
       continue;
     }
 
-    currentTokens.push({ ...token, width: tokenWidth });
-    currentWidth += tokenWidth;
+    currentTokens.push(measured);
+    currentWidth += measured.slotWidth;
   }
 
   if (currentTokens.length > 0) {
@@ -116,15 +186,24 @@ function wrapParagraphWithWeights(
   return lines.length > 0 ? lines : [{ tokens: [], width: 0 }];
 }
 
+export interface CardRenderExtras {
+  mediaElement?: DrawableMediaElement | null;
+  logoElement?: HTMLImageElement | null;
+  logoPrefs?: LogoPrefs | null;
+}
+
 /**
  * Draw the minimalist 1:1 caption card onto a canvas of any square dimension.
- * Renders strictly body text and highlighted text — no titles, headings, or footers.
+ * - Highlighted words render as discrete, non-merging rounded pills with outer gap & pure #FFFFFF text.
+ * - Optional uploaded logo renders cleanly in the top-right corner, isolated from body text.
+ * - No titles, headings, or footers rendered on the card.
  */
 export function drawCardToCanvas(
   canvas: HTMLCanvasElement,
   draft: CardDraft,
   logicalSize: number,
-  customAdorLoaded: boolean
+  customAdorLoaded: boolean,
+  extras: CardRenderExtras = {}
 ): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -134,36 +213,59 @@ export function drawCardToCanvas(
     canvas.height = logicalSize;
   }
 
+  const { mediaElement = null, logoElement = null, logoPrefs = null } = extras;
   const scale = logicalSize / CARD_EXPORT_SIZE;
   const padding = draft.padding * scale;
   const fontFamily = getCanvasFontFamily(draft.font, customAdorLoaded);
-  const palette = getPalette(draft.theme);
+  const palette = getSurfacePalette(draft.surface);
 
-  // Fill pure solid background
+  // Fill surface background
   ctx.fillStyle = palette.bg;
   ctx.fillRect(0, 0, logicalSize, logicalSize);
 
+  // Optional background media layer (behind text & logo)
+  if (mediaElement && draft.mediaPlacement === 'background') {
+    drawMediaLayerToCanvas(ctx, mediaElement, logicalSize, logicalSize, draft, draft.surface, true);
+  }
+
+  // Reserve clean vertical safe top zone if a top-right logo is active
+  const logoBottom =
+    logoElement && logoPrefs?.visible
+      ? drawTopRightLogo(ctx, logoElement, logoPrefs, logicalSize, CARD_EXPORT_SIZE)
+      : 0;
+
+  const safeTop = Math.max(padding, logoBottom > 0 ? logoBottom + 36 * scale : padding);
+  const safeBottom = padding;
   const maxWidth = Math.max(logicalSize * 0.25, logicalSize - padding * 2);
-  const maxHeight = Math.max(logicalSize * 0.25, logicalSize - padding * 2);
+  const maxHeight = Math.max(logicalSize * 0.25, logicalSize - safeTop - safeBottom);
 
   let fontSize = draft.fontSize * scale;
   const minFontSize = 24 * scale;
+  const effectiveLineHeightMult = Math.max(1.48, draft.lineHeight);
 
   let allLines: MeasuredLine[] = [];
-  let lineStep = fontSize * draft.lineHeight;
+  let pill = getPillMetrics(fontSize);
+  let lineStep = fontSize * effectiveLineHeightMult;
   let totalHeight = 0;
 
-  // Gently auto-fit font size down only if text overflows the safe content box
   for (let attempt = 0; attempt < 24; attempt += 1) {
+    pill = getPillMetrics(fontSize);
     allLines = [];
     const paragraphs = draft.text.replace(/\r\n?/g, '\n').split('\n');
     for (const para of paragraphs) {
-      const wrapped = wrapParagraphWithWeights(ctx, para, maxWidth, fontSize, fontFamily);
+      const wrapped = wrapParagraphWithIsolatedPills(
+        ctx,
+        para,
+        maxWidth,
+        fontSize,
+        fontFamily,
+        pill
+      );
       allLines.push(...wrapped);
     }
 
-    lineStep = fontSize * draft.lineHeight;
-    totalHeight = allLines.length > 0 ? (allLines.length - 1) * lineStep + fontSize * 1.18 : 0;
+    lineStep = fontSize * effectiveLineHeightMult;
+    totalHeight = allLines.length > 0 ? (allLines.length - 1) * lineStep + pill.height : 0;
 
     if (totalHeight <= maxHeight || fontSize <= minFontSize) {
       break;
@@ -171,7 +273,6 @@ export function drawCardToCanvas(
     fontSize = Math.max(minFontSize, fontSize * 0.94);
   }
 
-  // Trim trailing completely empty lines for optical vertical centering
   while (allLines.length > 0 && allLines[0].tokens.length === 0) {
     allLines.shift();
   }
@@ -179,84 +280,75 @@ export function drawCardToCanvas(
     allLines.pop();
   }
 
-  if (allLines.length === 0) return;
+  if (allLines.length > 0) {
+    const contentHeight = (allLines.length - 1) * lineStep + pill.height;
+    const naturalCenterY = logicalSize / 2;
+    const minTopY = safeTop;
+    const maxBottomY = logicalSize - safeBottom;
 
-  const contentHeight = (allLines.length - 1) * lineStep + fontSize * 1.1;
-  const startY = (logicalSize - contentHeight) / 2 + fontSize * 0.55;
-
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'left';
-
-  const bandPadX = fontSize * 0.19;
-  const bandHeight = fontSize * 1.24;
-  const bandRadius = fontSize * 0.2;
-
-  allLines.forEach((line, lineIndex) => {
-    if (line.tokens.length === 0) return;
-
-    const centerY = startY + lineIndex * lineStep;
-    let cursorX = padding;
-    if (draft.align === 'center') {
-      cursorX = (logicalSize - line.width) / 2;
-    } else if (draft.align === 'right') {
-      cursorX = logicalSize - padding - line.width;
+    let blockTop = naturalCenterY - contentHeight / 2;
+    if (blockTop < minTopY) blockTop = minTopY;
+    if (blockTop + contentHeight > maxBottomY) {
+      blockTop = Math.max(minTopY, maxBottomY - contentHeight);
     }
 
-    // Pass 1: Continuous highlight bands behind contiguous highlighted runs
-    if (draft.highlightStyle === 'band') {
-      let runX = cursorX;
-      let bandStart: number | null = null;
-      let bandWidth = 0;
+    const startCenterY = blockTop + pill.height / 2;
+    const highlightHex = draft.highlightColor || '#B45309';
 
-      const flushBand = () => {
-        if (bandStart !== null && bandWidth > 0) {
-          ctx.fillStyle = palette.highlightBg;
-          drawRoundedRectPath(
-            ctx,
-            bandStart - bandPadX,
-            centerY - bandHeight / 2 + fontSize * 0.02,
-            bandWidth + bandPadX * 2,
-            bandHeight,
-            bandRadius
-          );
+    ctx.textBaseline = 'middle';
+
+    allLines.forEach((line, lineIndex) => {
+      if (line.tokens.length === 0) return;
+
+      const centerY = startCenterY + lineIndex * lineStep;
+      let cursorX = padding;
+      if (draft.align === 'center') {
+        cursorX = (logicalSize - line.width) / 2;
+      } else if (draft.align === 'right') {
+        cursorX = logicalSize - padding - line.width;
+      }
+
+      line.tokens.forEach((token, idx) => {
+        if (token.highlighted && !token.isSpace) {
+          const leftGap = idx === 0 ? 0 : pill.gap;
+          const rightGap = idx === line.tokens.length - 1 ? 0 : pill.gap;
+          const pillX = cursorX + leftGap;
+          const pillY = centerY - pill.height / 2;
+
+          // Discrete isolated rounded pill box
+          ctx.fillStyle = highlightHex;
+          drawRoundedRectPath(ctx, pillX, pillY, token.pillWidth, pill.height, pill.radius);
           ctx.fill();
-        }
-        bandStart = null;
-        bandWidth = 0;
-      };
 
-      for (const token of line.tokens) {
-        if (token.highlighted) {
-          if (bandStart === null) {
-            bandStart = runX;
-            bandWidth = token.width;
-          } else {
-            bandWidth += token.width;
+          // Centered pure white (#FFFFFF) text strictly inside its own pill
+          ctx.font = `700 ${fontSize}px ${fontFamily}`;
+          ctx.fillStyle = '#FFFFFF';
+          ctx.textAlign = 'center';
+          ctx.fillText(token.text, pillX + token.pillWidth / 2, centerY + fontSize * 0.01);
+
+          cursorX += leftGap + token.pillWidth + rightGap;
+        } else {
+          if (!token.isSpace) {
+            ctx.font = `500 ${fontSize}px ${fontFamily}`;
+            ctx.fillStyle = palette.text;
+            ctx.textAlign = 'left';
+            ctx.fillText(token.text, cursorX, centerY);
           }
-        } else {
-          flushBand();
+          cursorX += token.slotWidth;
         }
-        runX += token.width;
-      }
-      flushBand();
-    }
+      });
+    });
+  }
 
-    // Pass 2: Draw text glyphs crisply over bands
-    let drawX = cursorX;
-    for (const token of line.tokens) {
-      if (!token.isSpace) {
-        ctx.font = `${token.highlighted ? 700 : 500} ${fontSize}px ${fontFamily}`;
-        if (token.highlighted) {
-          ctx.fillStyle =
-            draft.highlightStyle === 'band' ? palette.highlightBandText : palette.highlightColorText;
-        } else {
-          ctx.fillStyle = palette.text;
-        }
-        ctx.fillText(token.text, drawX, centerY);
-      }
-      drawX += token.width;
-    }
-  });
+  // Optional overlay / cutout media layer (in front of text)
+  if (mediaElement && draft.mediaPlacement === 'overlay') {
+    drawMediaLayerToCanvas(ctx, mediaElement, logicalSize, logicalSize, draft, draft.surface, false);
+  }
+
+  // Re-draw logo on top if overlay media is enabled so the brand mark remains crisp & unobstructed
+  if (mediaElement && draft.mediaPlacement === 'overlay' && logoElement && logoPrefs?.visible) {
+    drawTopRightLogo(ctx, logoElement, logoPrefs, logicalSize, CARD_EXPORT_SIZE);
+  }
 }
 
 /**
@@ -265,7 +357,8 @@ export function drawCardToCanvas(
  */
 export async function exportCardToPngBlob(
   draft: CardDraft,
-  customAdorLoaded: boolean
+  customAdorLoaded: boolean,
+  extras: CardRenderExtras = {}
 ): Promise<Blob> {
   const fontFamily = getCanvasFontFamily(draft.font, customAdorLoaded);
   await waitForFontsReady(`500 ${draft.fontSize}px ${fontFamily}`);
@@ -274,7 +367,7 @@ export async function exportCardToPngBlob(
   const offscreen = document.createElement('canvas');
   offscreen.width = CARD_EXPORT_SIZE;
   offscreen.height = CARD_EXPORT_SIZE;
-  drawCardToCanvas(offscreen, draft, CARD_EXPORT_SIZE, customAdorLoaded);
+  drawCardToCanvas(offscreen, draft, CARD_EXPORT_SIZE, customAdorLoaded, extras);
 
   return new Promise<Blob>((resolve, reject) => {
     offscreen.toBlob(

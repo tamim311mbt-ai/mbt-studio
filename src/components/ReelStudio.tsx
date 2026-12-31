@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type DragEvent,
 } from 'react';
 import {
   Download,
@@ -20,17 +21,47 @@ import {
   Trash2,
   Video,
 } from 'lucide-react';
-import type { FontChoice, KineticStyle, ThemeChoice, VideoDraft } from '../types';
+import { useCanvasMediaGestures } from '../hooks/useCanvasMediaGestures';
+import type { ActiveLogoAsset } from '../hooks/useLogoAsset';
+import { useMediaAsset } from '../hooks/useMediaAsset';
+import {
+  MOTION_PRESET_OPTIONS,
+  type FontChoice,
+  type LogoPrefs,
+  type MediaTransformPrefs,
+  type MotionMode,
+  type MotionPreset,
+  type SurfaceChoice,
+  type VideoDraft,
+} from '../types';
+import type { BgRemovalProgress } from '../utils/backgroundRemoval';
 import { waitForFontsReady } from '../utils/fonts';
+import { isSupportedMediaFile } from '../utils/mediaLayer';
+import { resolveCueMotionPreset } from '../utils/motionEngine';
 import { drawReelFrame, REEL_HEIGHT, REEL_WIDTH } from '../utils/reelRenderer';
 import { downloadBlob, shareOrDownloadBlob } from '../utils/share';
 import { formatTimeShort, parseSubtitles } from '../utils/subtitleParser';
+import { HighlightColorPicker } from './HighlightColorPicker';
+import { HighlightWordBar } from './HighlightWordBar';
+import { LogoSetupPanel } from './LogoSetupPanel';
+import { MediaLayerPanel } from './MediaLayerPanel';
 
 interface ReelStudioProps {
   draft: VideoDraft;
   onChange: (next: VideoDraft) => void;
   customAdorLoaded: boolean;
   resetToken: number;
+  logoPrefs: LogoPrefs;
+  logoAsset: ActiveLogoAsset | null;
+  logoElement: HTMLImageElement | null;
+  isRemovingLogoBg: boolean;
+  logoBgProgress: BgRemovalProgress | null;
+  logoNote: string | null;
+  onUpdateLogoPrefs: (patch: Partial<LogoPrefs>) => void;
+  onSelectLogoFile: (file: File) => void;
+  onRemoveLogo: () => void;
+  onRemoveLogoBackground: () => void;
+  onRestoreOriginalLogo: () => void;
 }
 
 interface AudioGraph {
@@ -39,6 +70,13 @@ interface AudioGraph {
   analyser: AnalyserNode;
   destination: MediaStreamAudioDestinationNode;
 }
+
+const SURFACE_OPTIONS: Array<{ value: SurfaceChoice; label: string; swatch: string }> = [
+  { value: 'soft', label: 'Yellow', swatch: '#FEF9C3' },
+  { value: 'cream', label: 'Cream', swatch: '#FFFBEB' },
+  { value: 'white', label: 'White', swatch: '#FFFFFF' },
+  { value: 'dark', label: 'Ink', swatch: '#1F2937' },
+];
 
 function pickSupportedVideoMimeType(): string {
   if (typeof MediaRecorder === 'undefined') return '';
@@ -66,11 +104,23 @@ export function ReelStudio({
   onChange,
   customAdorLoaded,
   resetToken,
+  logoPrefs,
+  logoAsset,
+  logoElement,
+  isRemovingLogoBg,
+  logoBgProgress,
+  logoNote,
+  onUpdateLogoPrefs,
+  onSelectLogoFile,
+  onRemoveLogo,
+  onRemoveLogoBackground,
+  onRestoreOriginalLogo,
 }: ReelStudioProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const subtitleInputRef = useRef<HTMLInputElement | null>(null);
+  const draftRef = useRef(draft);
 
   const audioGraphRef = useRef<AudioGraph | null>(null);
   const frequencyDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
@@ -93,6 +143,7 @@ export function ReelStudio({
 
   const [isRecording, setIsRecording] = useState(false);
   const [recordingProgress, setRecordingProgress] = useState(0);
+  const [isCanvasDropActive, setIsCanvasDropActive] = useState(false);
   const [exportedVideo, setExportedVideo] = useState<{
     blob: Blob;
     url: string;
@@ -102,12 +153,42 @@ export function ReelStudio({
 
   const [feedback, setFeedback] = useState<string | null>(null);
 
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+
   const showFeedback = useCallback((message: string) => {
     setFeedback(message);
     window.setTimeout(() => {
       setFeedback((current) => (current === message ? null : current));
     }, 2800);
   }, []);
+
+  const updateField = useCallback(
+    <K extends keyof VideoDraft>(key: K, value: VideoDraft[K]) => {
+      onChange({ ...draftRef.current, [key]: value });
+    },
+    [onChange]
+  );
+
+  const updateMediaPrefs = useCallback(
+    (patch: Partial<MediaTransformPrefs>) => {
+      onChange({ ...draftRef.current, ...patch });
+    },
+    [onChange]
+  );
+
+  const media = useMediaAsset({
+    autoRemoveBg: draft.autoRemoveBg,
+    resetToken,
+    onUpdatePrefs: updateMediaPrefs,
+  });
+
+  const gestures = useCanvasMediaGestures({
+    enabled: Boolean(media.mediaElement) && !isRecording,
+    prefs: draft,
+    onUpdatePrefs: updateMediaPrefs,
+  });
 
   const parsed = useMemo(() => parseSubtitles(draft.subtitleText), [draft.subtitleText]);
   const { cues, skippedPunctuationCount } = parsed;
@@ -119,7 +200,6 @@ export function ReelStudio({
 
   const totalDuration = audioDuration > 0 ? audioDuration : cueEndDuration;
 
-  // Keep latest reactive values in refs for the 60fps requestAnimationFrame loop
   const stateRef = useRef({
     draft,
     cues,
@@ -128,6 +208,9 @@ export function ReelStudio({
     isRecording,
     audioUrl,
     customAdorLoaded,
+    mediaElement: media.mediaElement,
+    logoElement,
+    logoPrefs,
   });
 
   useEffect(() => {
@@ -139,8 +222,22 @@ export function ReelStudio({
       isRecording,
       audioUrl,
       customAdorLoaded,
+      mediaElement: media.mediaElement,
+      logoElement,
+      logoPrefs,
     };
-  }, [draft, cues, totalDuration, isPlaying, isRecording, audioUrl, customAdorLoaded]);
+  }, [
+    draft,
+    cues,
+    totalDuration,
+    isPlaying,
+    isRecording,
+    audioUrl,
+    customAdorLoaded,
+    media.mediaElement,
+    logoElement,
+    logoPrefs,
+  ]);
 
   const clearAudioMedia = useCallback(() => {
     if (audioRef.current) {
@@ -210,7 +307,9 @@ export function ReelStudio({
       return audioGraphRef.current;
     }
 
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return null;
 
     try {
@@ -247,7 +346,7 @@ export function ReelStudio({
     setIsRecording(false);
   }, []);
 
-  // Continuous requestAnimationFrame loop driving kinetic typography + Web Audio mic graphic
+  // Smooth requestAnimationFrame loop driving kinetic typography, media layer, & Web Audio mic graphic
   useEffect(() => {
     let active = true;
     let lastUiUpdateMs = 0;
@@ -264,6 +363,9 @@ export function ReelStudio({
         isRecording: curRecording,
         audioUrl: curAudioUrl,
         customAdorLoaded: curCustomFont,
+        mediaElement: curMediaElement,
+        logoElement: curLogoElement,
+        logoPrefs: curLogoPrefs,
       } = stateRef.current;
 
       let rawTime = 0;
@@ -288,7 +390,6 @@ export function ReelStudio({
         rawTime = virtualElapsedRef.current;
       }
 
-      // Sample live Web Audio AnalyserNode energy
       let freqData: Uint8Array | null = null;
       let targetLevel = 0;
 
@@ -304,7 +405,6 @@ export function ReelStudio({
         }
         targetLevel = Math.min(1, sum / (voiceBins * 195));
       } else if (curPlaying) {
-        // Subtle idle breath when previewing cues without audio
         targetLevel = 0.16 + (Math.sin(rawTime * 4.5) * 0.5 + 0.5) * 0.14;
       } else {
         targetLevel = 0;
@@ -325,10 +425,12 @@ export function ReelStudio({
           frequencyData: freqData,
           audioLevel: smoothLevelRef.current,
           customAdorLoaded: curCustomFont,
+          mediaElement: curMediaElement,
+          logoElement: curLogoElement,
+          logoPrefs: curLogoPrefs,
         });
       }
 
-      // Throttle React state updates for timeline & progress bar (~15fps)
       if (nowMs - lastUiUpdateMs > 65) {
         lastUiUpdateMs = nowMs;
         setCurrentTime(rawTime);
@@ -353,10 +455,6 @@ export function ReelStudio({
       }
     };
   }, [finishRecording]);
-
-  const updateField = <K extends keyof VideoDraft>(key: K, value: VideoDraft[K]) => {
-    onChange({ ...draft, [key]: value });
-  };
 
   const handleAudioUpload = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -392,6 +490,21 @@ export function ReelStudio({
     }
   };
 
+  const handleCanvasDragOver = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsCanvasDropActive(true);
+  };
+
+  const handleCanvasDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsCanvasDropActive(false);
+    const file = event.dataTransfer.files?.[0];
+    if (file && isSupportedMediaFile(file)) {
+      void media.selectFile(file);
+      showFeedback(`Added ${file.name}`);
+    }
+  };
+
   const handleTogglePlay = async () => {
     if (isRecording) return;
 
@@ -417,9 +530,9 @@ export function ReelStudio({
       return;
     }
 
-    // Virtual preview clock when no audio file is attached
     if (isPlaying) {
-      const elapsed = virtualElapsedRef.current + (performance.now() - virtualStartMsRef.current) / 1000;
+      const elapsed =
+        virtualElapsedRef.current + (performance.now() - virtualStartMsRef.current) / 1000;
       virtualElapsedRef.current = Math.min(totalDuration, elapsed);
       setIsPlaying(false);
     } else {
@@ -464,6 +577,13 @@ export function ReelStudio({
     }
 
     await waitForFontsReady();
+
+    if (media.mediaElement instanceof HTMLVideoElement) {
+      media.mediaElement.currentTime = 0;
+      void media.mediaElement.play().catch(() => {
+        // Ignore if autoplay blocked
+      });
+    }
 
     const canvasStream = canvasRef.current.captureStream(30);
     const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
@@ -563,7 +683,7 @@ export function ReelStudio({
   const handleDownloadVideo = () => {
     if (!exportedVideo) return;
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-    downloadBlob(exportedVideo.blob, `katha-reel-${stamp}.${exportedVideo.extension}`);
+    downloadBlob(exportedVideo.blob, `mbt-reel-${stamp}.${exportedVideo.extension}`);
     showFeedback(`Saved ${exportedVideo.extension.toUpperCase()} video`);
   };
 
@@ -572,7 +692,7 @@ export function ReelStudio({
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
     const outcome = await shareOrDownloadBlob(
       exportedVideo.blob,
-      `katha-reel-${stamp}.${exportedVideo.extension}`,
+      `mbt-reel-${stamp}.${exportedVideo.extension}`,
       exportedVideo.mimeType
     );
     if (outcome === 'shared') {
@@ -583,8 +703,7 @@ export function ReelStudio({
   };
 
   return (
-    <section className="w-full max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
-      {/* Hidden native audio element connected to Web Audio API */}
+    <section className="w-full max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
       <audio
         ref={audioRef}
         src={audioUrl ?? undefined}
@@ -606,17 +725,28 @@ export function ReelStudio({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
         {/* Live 9:16 Vertical Preview Column */}
         <div className="lg:col-span-5 flex flex-col items-center lg:sticky lg:top-24">
-          <div className="w-full max-w-[330px] aspect-[9/16] rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-[0_14px_38px_-18px_rgba(15,23,42,0.2)]">
+          <div
+            onDragOver={handleCanvasDragOver}
+            onDragLeave={() => setIsCanvasDropActive(false)}
+            onDrop={handleCanvasDrop}
+            className={`w-full max-w-[330px] aspect-[9/16] rounded-2xl overflow-hidden transition-all shadow-[0_14px_38px_-18px_rgba(133,77,14,0.3)] ${
+              isCanvasDropActive
+                ? 'border-2 border-[#854D0E] ring-4 ring-[#FDE047]/60'
+                : 'border border-[#EAB308]/80'
+            }`}
+          >
             <canvas
               ref={canvasRef}
               width={REEL_WIDTH}
               height={REEL_HEIGHT}
               aria-label="9:16 kinetic typography reel preview"
-              className="w-full h-full block"
+              className={`w-full h-full block touch-none ${
+                media.mediaElement && !isRecording ? 'cursor-grab active:cursor-grabbing' : ''
+              }`}
+              {...gestures}
             />
           </div>
 
-          {/* Playback Transport */}
           <div className="w-full max-w-[330px] mt-4 space-y-2.5">
             <input
               type="range"
@@ -630,7 +760,7 @@ export function ReelStudio({
               className="studio-slider"
             />
 
-            <div className="flex items-center justify-between text-xs text-slate-500 font-mono tabular-nums">
+            <div className="flex items-center justify-between text-xs text-[#4B5563] font-mono tabular-nums">
               <span>{formatTimeShort(currentTime)}</span>
               <span>{formatTimeShort(totalDuration)}</span>
             </div>
@@ -640,7 +770,7 @@ export function ReelStudio({
                 type="button"
                 onClick={() => void handleTogglePlay()}
                 disabled={isRecording}
-                className="flex-1 h-10 px-4 rounded-xl bg-slate-900 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                className="flex-1 h-10 px-4 rounded-xl bg-[#1F2937] text-[#FEFCE8] text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors hover:bg-[#374151] disabled:opacity-50 cursor-pointer whitespace-nowrap"
               >
                 {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
                 <span>{isPlaying ? 'Pause' : 'Play'}</span>
@@ -650,38 +780,37 @@ export function ReelStudio({
                 onClick={handleRestart}
                 disabled={isRecording}
                 aria-label="Restart playback"
-                className="h-10 w-10 rounded-xl border border-slate-200 bg-white text-slate-700 inline-flex items-center justify-center transition-colors hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                className="h-10 w-10 rounded-xl border border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] inline-flex items-center justify-center transition-colors hover:bg-[#FEF08A] disabled:opacity-50 cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Recording & Export Controls */}
             {!isRecording ? (
               <button
                 type="button"
                 onClick={() => void handleStartRecording()}
-                className="w-full h-11 px-4 rounded-xl bg-[#157A7A] text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors hover:bg-[#106363] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#157A7A] focus-visible:ring-offset-2 cursor-pointer whitespace-nowrap"
+                className="w-full h-11 px-4 rounded-xl bg-[#854D0E] text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors hover:bg-[#713F12] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FEFCE8] cursor-pointer whitespace-nowrap"
               >
                 <Video className="w-4 h-4 shrink-0" />
                 <span>Export Reel Video</span>
               </button>
             ) : (
               <div className="space-y-2 pt-1">
-                <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                <div className="w-full h-2 rounded-full bg-[#FEF08A] overflow-hidden">
                   <div
-                    className="h-full bg-[#157A7A] transition-[width] duration-100"
+                    className="h-full bg-[#854D0E] transition-[width] duration-100"
                     style={{ width: `${recordingProgress}%` }}
                   />
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[#157A7A] tabular-nums">
+                  <span className="text-xs font-medium text-[#854D0E] tabular-nums">
                     Recording · {Math.round(recordingProgress)}%
                   </span>
                   <button
                     type="button"
                     onClick={handleCancelRecording}
-                    className="h-8 px-3 rounded-lg border border-red-200 bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1.5 hover:bg-red-100 cursor-pointer whitespace-nowrap"
+                    className="h-8 px-3 rounded-lg border border-red-300 bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1.5 hover:bg-red-100 cursor-pointer whitespace-nowrap"
                   >
                     <Square className="w-3 h-3 fill-current" />
                     <span>Cancel</span>
@@ -695,7 +824,7 @@ export function ReelStudio({
                 <button
                   type="button"
                   onClick={handleDownloadVideo}
-                  className="flex-1 h-10 px-4 rounded-xl border border-[#157A7A] bg-[#EBF5F5] text-[#0E5858] text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors hover:bg-[#DCEEEE] cursor-pointer whitespace-nowrap"
+                  className="flex-1 h-10 px-4 rounded-xl bg-[#1F2937] text-[#FEFCE8] text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors hover:bg-[#374151] cursor-pointer whitespace-nowrap"
                 >
                   <Download className="w-4 h-4 shrink-0" />
                   <span>Download {exportedVideo.extension.toUpperCase()}</span>
@@ -703,7 +832,7 @@ export function ReelStudio({
                 <button
                   type="button"
                   onClick={() => void handleShareVideo()}
-                  className="h-10 px-4 rounded-xl border border-slate-200 bg-white text-slate-800 text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors hover:border-[#157A7A]/40 hover:bg-[#EBF5F5]/60 cursor-pointer whitespace-nowrap"
+                  className="h-10 px-4 rounded-xl border border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors hover:bg-[#FEF08A] cursor-pointer whitespace-nowrap"
                 >
                   <Share2 className="w-4 h-4 shrink-0" />
                   <span>Share</span>
@@ -711,38 +840,38 @@ export function ReelStudio({
               </div>
             )}
 
-            <div className="flex items-center justify-between text-xs text-slate-500 pt-0.5 min-h-[18px]">
+            <div className="flex items-center justify-between text-xs text-[#4B5563] pt-0.5 min-h-[18px]">
               <span className="tabular-nums">1080 × 1920 px · 9:16</span>
-              {feedback && <span className="text-[#157A7A] font-medium truncate ml-2">{feedback}</span>}
+              {feedback && <span className="text-[#854D0E] font-medium truncate ml-2">{feedback}</span>}
             </div>
           </div>
         </div>
 
         {/* Controls Column */}
-        <div className="lg:col-span-7 w-full space-y-6">
+        <div className="lg:col-span-7 w-full space-y-6 rounded-2xl border border-[#FDE047] bg-[#FEF9C3]/55 p-5 sm:p-6">
           {/* Audio Upload */}
           <div className="space-y-2.5">
-            <span className="text-sm font-semibold text-slate-900 block">Audio Track</span>
+            <span className="text-sm font-semibold text-[#1F2937] block">Audio Track</span>
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => audioInputRef.current?.click()}
-                className="h-10 px-4 rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-800 inline-flex items-center gap-2 transition-colors hover:border-[#157A7A]/50 hover:bg-[#EBF5F5]/60 hover:text-[#0E5858] cursor-pointer whitespace-nowrap"
+                className="h-10 px-4 rounded-xl border border-[#EAB308] bg-white text-sm font-medium text-[#1F2937] inline-flex items-center gap-2 transition-colors hover:bg-[#FEF9C3] cursor-pointer whitespace-nowrap"
               >
-                <Music className="w-4 h-4 text-[#157A7A]" />
+                <Music className="w-4 h-4 text-[#854D0E]" />
                 <span>{audioFileName ? 'Replace Audio' : 'Upload MP3 / WAV / M4A'}</span>
               </button>
 
               {audioFileName && (
                 <>
-                  <span className="text-xs text-slate-600 truncate max-w-[240px]">
+                  <span className="text-xs text-[#4B5563] truncate max-w-[240px]">
                     {audioFileName}
                   </span>
                   <button
                     type="button"
                     onClick={clearAudioMedia}
                     aria-label="Remove audio file"
-                    className="h-8 w-8 rounded-lg border border-slate-200 text-slate-500 inline-flex items-center justify-center hover:border-red-200 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                    className="h-8 w-8 rounded-lg border border-[#FDE047] bg-white text-[#4B5563] inline-flex items-center justify-center hover:border-red-300 hover:bg-red-50 hover:text-red-700 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -759,20 +888,20 @@ export function ReelStudio({
             </div>
           </div>
 
-          <hr className="border-slate-100" />
+          <hr className="border-[#FDE047]/80" />
 
           {/* Subtitle Input */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <label htmlFor="reel-subtitles" className="text-sm font-semibold text-slate-900">
+              <label htmlFor="reel-subtitles" className="text-sm font-semibold text-[#1F2937]">
                 Subtitles (SRT, VTT, or timestamped)
               </label>
               <button
                 type="button"
                 onClick={() => subtitleInputRef.current?.click()}
-                className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 hover:border-[#157A7A]/50 hover:bg-[#EBF5F5]/60 cursor-pointer whitespace-nowrap"
+                className="h-8 px-2.5 rounded-lg border border-[#EAB308] bg-white text-xs font-medium text-[#1F2937] inline-flex items-center gap-1.5 hover:bg-[#FEF9C3] cursor-pointer whitespace-nowrap"
               >
-                <FileText className="w-3.5 h-3.5 text-[#157A7A]" />
+                <FileText className="w-3.5 h-3.5 text-[#854D0E]" />
                 <span>Import file</span>
               </button>
               <input
@@ -788,36 +917,81 @@ export function ReelStudio({
               id="reel-subtitles"
               value={draft.subtitleText}
               onChange={(e) => updateField('subtitleText', e.target.value)}
-              rows={7}
+              rows={6}
               placeholder="00:00:00,000 --> 00:00:03,000&#10;আপনার ==ক্যাপশন== এখানে লিখুন"
-              className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-[13px] leading-relaxed font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#157A7A] focus:ring-2 focus:ring-[#157A7A]/15 resize-y"
+              className="w-full rounded-xl border border-[#FDE047] bg-white px-4 py-3 text-[13px] leading-relaxed font-mono text-[#1F2937] placeholder:text-slate-400 focus:outline-none focus:border-[#EAB308] focus:ring-2 focus:ring-[#EAB308]/30 resize-y"
             />
 
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#4B5563]">
               <span className="tabular-nums">{cues.length} active cues</span>
               {skippedPunctuationCount > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="tabular-nums text-[#157A7A]">
+                  <span className="tabular-nums text-[#854D0E] font-medium">
                     {skippedPunctuationCount} punctuation-only{' '}
                     {skippedPunctuationCount === 1 ? 'line' : 'lines'} skipped
                   </span>
                 </>
               )}
-              <span aria-hidden="true">·</span>
-              <span>
-                Use <span className="font-mono text-slate-700">==word==</span> or{' '}
-                <span className="font-mono text-slate-700">*word*</span> to emphasize
-              </span>
+            </div>
+
+            <div className="pt-1">
+              <HighlightWordBar
+                text={draft.subtitleText}
+                onChangeText={(nextText) => updateField('subtitleText', nextText)}
+                highlightColor={draft.highlightColor}
+                font={draft.font}
+                isSubtitleMode
+              />
             </div>
           </div>
 
-          <hr className="border-slate-100" />
+          <hr className="border-[#FDE047]/80" />
+
+          {/* Highlight Pill Color Picker */}
+          <HighlightColorPicker
+            value={draft.highlightColor}
+            onChange={(hex) => updateField('highlightColor', hex)}
+          />
+
+          <hr className="border-[#FDE047]/80" />
+
+          {/* Top-Right Logo Setup */}
+          <LogoSetupPanel
+            prefs={logoPrefs}
+            asset={logoAsset}
+            isRemovingBg={isRemovingLogoBg}
+            bgProgress={logoBgProgress}
+            note={logoNote}
+            onUpdatePrefs={onUpdateLogoPrefs}
+            onSelectFile={onSelectLogoFile}
+            onRemoveLogo={onRemoveLogo}
+            onRemoveBackground={onRemoveLogoBackground}
+            onRestoreOriginal={onRestoreOriginalLogo}
+          />
+
+          <hr className="border-[#FDE047]/80" />
+
+          {/* Media Layering, Scaling & Auto Background Removal */}
+          <MediaLayerPanel
+            prefs={draft}
+            asset={media.asset}
+            isRemovingBg={media.isRemovingBg}
+            bgProgress={media.bgProgress}
+            bgStatusNote={media.bgStatusNote}
+            onUpdatePrefs={updateMediaPrefs}
+            onSelectFile={(file) => void media.selectFile(file)}
+            onRemoveMedia={media.clearMedia}
+            onRemoveBackground={media.removeBackground}
+            onRestoreOriginal={() => void media.restoreOriginal()}
+          />
+
+          <hr className="border-[#FDE047]/80" />
 
           {/* Audio-Text Sync Offset */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-3">
-              <label htmlFor="sync-offset-number" className="text-sm font-semibold text-slate-900">
+              <label htmlFor="sync-offset-number" className="text-sm font-semibold text-[#1F2937]">
                 Audio-Text Sync Offset
               </label>
               <div className="flex items-center gap-1.5">
@@ -834,14 +1008,14 @@ export function ReelStudio({
                       updateField('syncOffsetMs', Math.max(-5000, Math.min(5000, next)));
                     }
                   }}
-                  className="w-24 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-right font-mono text-xs text-slate-900 tabular-nums focus:outline-none focus:border-[#157A7A]"
+                  className="w-24 h-8 px-2.5 rounded-lg border border-[#FDE047] bg-white text-right font-mono text-xs text-[#1F2937] tabular-nums focus:outline-none focus:border-[#EAB308]"
                 />
-                <span className="text-xs font-mono text-slate-500">ms</span>
+                <span className="text-xs font-mono text-[#4B5563]">ms</span>
                 {draft.syncOffsetMs !== 0 && (
                   <button
                     type="button"
                     onClick={() => updateField('syncOffsetMs', 0)}
-                    className="h-8 px-2 text-xs text-[#157A7A] hover:text-[#106363] font-medium cursor-pointer"
+                    className="h-8 px-2 text-xs text-[#854D0E] hover:text-[#713F12] font-medium cursor-pointer"
                   >
                     Zero
                   </button>
@@ -859,20 +1033,119 @@ export function ReelStudio({
               aria-label="Audio-text sync offset slider"
               className="studio-slider"
             />
-            <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 tabular-nums">
+            <div className="flex items-center justify-between text-[11px] font-mono text-[#713F12]/80 tabular-nums">
               <span>-5000 ms (delay text)</span>
               <span>0 ms</span>
               <span>+5000 ms (advance text)</span>
             </div>
           </div>
 
-          <hr className="border-slate-100" />
+          <hr className="border-[#FDE047]/80" />
 
           {/* Reel Styling Controls */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="space-y-4">
             <div className="space-y-2">
-              <span className="text-sm font-semibold text-slate-900 block">Font</span>
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100">
+              <span className="text-sm font-semibold text-[#1F2937] block">Reel Surface</span>
+              <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
+                {SURFACE_OPTIONS.map((opt) => {
+                  const active = draft.surface === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => updateField('surface', opt.value)}
+                      className={`h-9 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#1F2937] text-[#FEFCE8]'
+                          : 'text-[#4B5563] hover:text-[#1F2937]'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="w-3 h-3 rounded-full border border-black/20 shrink-0"
+                        style={{ backgroundColor: opt.swatch }}
+                      />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-[#1F2937]">Kinetic Motion</span>
+                <label className="inline-flex items-center gap-2 text-xs text-[#4B5563] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={draft.enableDriftExit}
+                    onChange={(e) => updateField('enableDriftExit', e.target.checked)}
+                    className="w-4 h-4 accent-[#1F2937] rounded cursor-pointer"
+                  />
+                  <span>Smooth Drift Exit</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
+                {([
+                  { value: 'auto', label: 'Auto Varied (Per Cue)' },
+                  { value: 'manual', label: 'Manual Preset' },
+                ] as Array<{ value: MotionMode; label: string }>).map((opt) => {
+                  const active = draft.motionMode === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => updateField('motionMode', opt.value)}
+                      className={`h-9 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#1F2937] text-[#FEFCE8]'
+                          : 'text-[#4B5563] hover:text-[#1F2937]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {draft.motionMode === 'manual' ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {MOTION_PRESET_OPTIONS.map((preset) => {
+                    const active = draft.motionPreset === preset.value;
+                    return (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        onClick={() => updateField('motionPreset', preset.value as MotionPreset)}
+                        className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                          active
+                            ? 'border-[#1F2937] bg-[#1F2937] text-[#FEFCE8]'
+                            : 'border-[#FDE047] bg-white text-[#1F2937] hover:bg-[#FEF9C3]'
+                        }`}
+                      >
+                        <span className="text-xs font-semibold block">{preset.label}</span>
+                        <span
+                          className={`text-[11px] block mt-0.5 leading-snug ${
+                            active ? 'text-[#FEF08A]' : 'text-[#4B5563]'
+                          }`}
+                        >
+                          {preset.description}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-[#4B5563] leading-relaxed">
+                  Automatically cycles Elastic Pop, Mask Slide Up, Blur Focus, Whip Skew, and Type Cascade deterministically across consecutive cues.
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <span className="text-sm font-semibold text-[#1F2937] block">Font</span>
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
                 {(['ador', 'hind'] as FontChoice[]).map((fontOption) => {
                   const active = draft.font === fontOption;
                   return (
@@ -880,124 +1153,77 @@ export function ReelStudio({
                       key={fontOption}
                       type="button"
                       onClick={() => updateField('font', fontOption)}
-                      className={`h-9 rounded-lg text-xs font-medium transition-all duration-150 cursor-pointer whitespace-nowrap ${
+                      className={`h-9 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
                         active
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
+                          ? 'bg-[#1F2937] text-[#FEFCE8]'
+                          : 'text-[#4B5563] hover:text-[#1F2937]'
                       }`}
                     >
-                      {fontOption === 'ador' ? 'Ador' : 'Hind'}
+                      {fontOption === 'ador' ? 'Ador Noirrit' : 'Hind Siliguri'}
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            <div className="space-y-2">
-              <span className="text-sm font-semibold text-slate-900 block">Surface</span>
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100">
-                {(['teal', 'light'] as ThemeChoice[]).map((themeOption) => {
-                  const active = draft.theme === themeOption;
-                  return (
-                    <button
-                      key={themeOption}
-                      type="button"
-                      onClick={() => updateField('theme', themeOption)}
-                      className={`h-9 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap ${
-                        active
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={`w-3 h-3 rounded-full border ${
-                          themeOption === 'teal'
-                            ? 'bg-[#157A7A] border-[#0D4F4F]'
-                            : 'bg-white border-slate-300'
-                        }`}
-                      />
-                      <span>{themeOption === 'light' ? 'Light' : 'Teal'}</span>
-                    </button>
-                  );
-                })}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-sm">
+                  <label htmlFor="reel-font-size" className="font-medium text-[#1F2937]">
+                    Text Size
+                  </label>
+                  <span className="font-mono text-xs text-[#4B5563] tabular-nums">
+                    {draft.fontSize} px
+                  </span>
+                </div>
+                <input
+                  id="reel-font-size"
+                  type="range"
+                  min={38}
+                  max={94}
+                  step={2}
+                  value={draft.fontSize}
+                  onChange={(e) => updateField('fontSize', Number(e.target.value))}
+                  className="studio-slider"
+                />
               </div>
-            </div>
 
-            <div className="space-y-2">
-              <span className="text-sm font-semibold text-slate-900 block">Motion</span>
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100">
-                {(['word', 'line'] as KineticStyle[]).map((motion) => {
-                  const active = draft.kineticStyle === motion;
-                  return (
-                    <button
-                      key={motion}
-                      type="button"
-                      onClick={() => updateField('kineticStyle', motion)}
-                      className={`h-9 rounded-lg text-xs font-medium transition-all duration-150 cursor-pointer whitespace-nowrap ${
-                        active
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {motion === 'word' ? 'Word' : 'Line'}
-                    </button>
-                  );
-                })}
-              </div>
+              <button
+                type="button"
+                onClick={() => updateField('showMicGraphic', !draft.showMicGraphic)}
+                className={`h-10 px-4 rounded-xl border text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                  draft.showMicGraphic
+                    ? 'border-[#1F2937] bg-[#1F2937] text-[#FEFCE8]'
+                    : 'border-[#FDE047] bg-white text-[#4B5563] hover:bg-[#FEF9C3]'
+                }`}
+              >
+                {draft.showMicGraphic ? (
+                  <Mic className="w-4 h-4 text-[#FDE047]" />
+                ) : (
+                  <MicOff className="w-4 h-4 text-[#4B5563]" />
+                )}
+                <span>Mic Graphic {draft.showMicGraphic ? 'On' : 'Off'}</span>
+              </button>
             </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 items-end">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-sm">
-                <label htmlFor="reel-font-size" className="font-medium text-slate-700">
-                  Text Size
-                </label>
-                <span className="font-mono text-xs text-slate-600 tabular-nums">
-                  {draft.fontSize} px
-                </span>
-              </div>
-              <input
-                id="reel-font-size"
-                type="range"
-                min={38}
-                max={94}
-                step={2}
-                value={draft.fontSize}
-                onChange={(e) => updateField('fontSize', Number(e.target.value))}
-                className="studio-slider"
-              />
-            </div>
-
-            <button
-              type="button"
-              onClick={() => updateField('showMicGraphic', !draft.showMicGraphic)}
-              className={`h-10 px-4 rounded-xl border text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
-                draft.showMicGraphic
-                  ? 'border-[#157A7A]/40 bg-[#EBF5F5] text-[#0E5858]'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              {draft.showMicGraphic ? (
-                <Mic className="w-4 h-4 text-[#157A7A]" />
-              ) : (
-                <MicOff className="w-4 h-4 text-slate-400" />
-              )}
-              <span>Microphone Graphic {draft.showMicGraphic ? 'On' : 'Off'}</span>
-            </button>
           </div>
 
           {/* Clickable Parsed Cue List */}
           {cues.length > 0 && (
             <div className="pt-2">
-              <span className="text-sm font-semibold text-slate-900 block mb-2.5">
+              <span className="text-sm font-semibold text-[#1F2937] block mb-2.5">
                 Parsed Cues
               </span>
-              <div className="divide-y divide-slate-100 border-t border-b border-slate-100 max-h-[210px] overflow-y-auto">
+              <div className="divide-y divide-[#FDE047]/70 border-t border-b border-[#FDE047] max-h-[220px] overflow-y-auto">
                 {cues.map((cue) => {
                   const eff = currentTime + draft.syncOffsetMs / 1000;
                   const active = eff >= cue.startSec && eff <= cue.endSec;
+                  const presetKey = resolveCueMotionPreset(
+                    cue.index,
+                    draft.motionMode,
+                    draft.motionPreset
+                  );
+                  const presetLabel =
+                    MOTION_PRESET_OPTIONS.find((o) => o.value === presetKey)?.label ?? presetKey;
                   return (
                     <button
                       key={cue.id}
@@ -1005,19 +1231,24 @@ export function ReelStudio({
                       onClick={() =>
                         handleSeek(Math.max(0, cue.startSec - draft.syncOffsetMs / 1000 + 0.05))
                       }
-                      className={`w-full py-2.5 px-2 text-left flex items-baseline gap-4 transition-colors cursor-pointer ${
-                        active ? 'bg-[#EBF5F5]/75' : 'hover:bg-slate-50'
+                      className={`w-full py-2.5 px-2 text-left flex items-baseline justify-between gap-3 transition-colors cursor-pointer ${
+                        active ? 'bg-[#FEF08A]/80' : 'hover:bg-[#FEF9C3]'
                       }`}
                     >
-                      <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
-                        {formatTimeShort(cue.startSec)}
-                      </span>
-                      <span
-                        className={`text-sm truncate ${
-                          active ? 'text-[#0E5858] font-medium' : 'text-slate-700'
-                        }`}
-                      >
-                        {cue.text.replace(/\n/g, ' ')}
+                      <div className="flex items-baseline gap-3 min-w-0">
+                        <span className="font-mono text-xs text-[#713F12] tabular-nums shrink-0">
+                          {formatTimeShort(cue.startSec)}
+                        </span>
+                        <span
+                          className={`text-sm truncate ${
+                            active ? 'text-[#1F2937] font-semibold' : 'text-[#4B5563]'
+                          }`}
+                        >
+                          {cue.text.replace(/\n/g, ' ')}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-[#854D0E] whitespace-nowrap shrink-0">
+                        {presetLabel}
                       </span>
                     </button>
                   );

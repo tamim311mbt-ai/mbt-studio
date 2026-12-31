@@ -1,11 +1,13 @@
 @import "tailwindcss";
 
 @theme {
-  --color-teal-brand: #157A7A;
-  --color-teal-brand-hover: #106363;
-  --color-teal-brand-dark: #0D4F4F;
-  --color-teal-soft: #EBF5F5;
-  --color-teal-border: #C8E2E2;
+  --color-sun-bg: #FEFCE8;
+  --color-sun-cream: #FFFBEB;
+  --color-sun-card: #FEF9C3;
+  --color-sun-border: #FDE047;
+  --color-sun-accent: #EAB308;
+  --color-sun-accent-deep: #854D0E;
+  --color-ink: #1F2937;
   --font-ui: "Plus Jakarta Sans", "Hind Siliguri", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   --font-hind: "Hind Siliguri", "Anek Bangla", sans-serif;
@@ -33,12 +35,12 @@
   html,
   body {
     font-family: var(--font-ui);
-    background-color: #FFFFFF;
-    color: #0F172A;
+    background-color: #FEFCE8;
+    color: #1F2937;
     overflow-x: hidden;
   }
 
-  /* Custom minimal scrollbars */
+  /* Custom minimal warm scrollbars */
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -49,23 +51,24 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: #CBD5E1;
+    background: #EAB308;
+    opacity: 0.5;
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: #94A3B8;
+    background: #CA8A04;
   }
 }
 
-/* Clean custom range slider styled in Teal (#157A7A) */
+/* Clean custom range slider styled in warm amber/gold */
 input[type="range"].studio-slider {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 4px;
+  height: 5px;
   border-radius: 9999px;
-  background: #E2E8F0;
+  background: #FDE68A;
   outline: none;
   cursor: pointer;
 }
@@ -73,52 +76,63 @@ input[type="range"].studio-slider {
 input[type="range"].studio-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
   border-radius: 9999px;
-  background: #157A7A;
-  border: 2px solid #FFFFFF;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+  background: #1F2937;
+  border: 2px solid #FEFCE8;
+  box-shadow: 0 1px 4px rgba(31, 41, 55, 0.25);
   cursor: pointer;
   transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
 }
 
 input[type="range"].studio-slider::-webkit-slider-thumb:hover {
   transform: scale(1.12);
-  background: #106363;
+  background: #854D0E;
 }
 
 input[type="range"].studio-slider::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
   border-radius: 9999px;
-  background: #157A7A;
-  border: 2px solid #FFFFFF;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+  background: #1F2937;
+  border: 2px solid #FEFCE8;
+  box-shadow: 0 1px 4px rgba(31, 41, 55, 0.25);
   cursor: pointer;
   transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
 }
 
 input[type="range"].studio-slider:focus-visible {
-  box-shadow: 0 0 0 3px rgba(21, 122, 122, 0.25);
+  box-shadow: 0 0 0 3px rgba(234, 179, 8, 0.4);
 }
 
-@keyframes pinShake {
-  0%, 100% { transform: translateX(0); }
-  20% { transform: translateX(-8px); }
-  40% { transform: translateX(8px); }
-  60% { transform: translateX(-6px); }
-  80% { transform: translateX(6px); }
+input[type="color"].highlight-color-input {
+  -webkit-appearance: none;
+  appearance: none;
+  border: none;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
 }
 
-.animate-pin-shake {
-  animation: pinShake 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+input[type="color"].highlight-color-input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+input[type="color"].highlight-color-input::-webkit-color-swatch {
+  border: 1.5px solid #EAB308;
+  border-radius: 8px;
+}
+
+input[type="color"].highlight-color-input::-moz-color-swatch {
+  border: 1.5px solid #EAB308;
+  border-radius: 8px;
 }
 
 @keyframes studioFadeIn {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
@@ -127,11 +141,21 @@ input[type="range"].studio-slider:focus-visible {
 }
 
 .animate-studio-in {
-  animation: studioFadeIn 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: studioFadeIn 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.highlight-pill {
+  display: inline-block;
+  color: #FFFFFF;
+  padding: 0.14em 0.44em;
+  margin-inline: 0.16em;
+  border-radius: 0.4em;
+  line-height: 1.25;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-pin-shake,
   .animate-studio-in {
     animation: none;
   }

@@ -1,67 +1,91 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Lock } from 'lucide-react';
+import { RotateCcw, X } from 'lucide-react';
 import { CardStudio } from './components/CardStudio';
-import { LockScreen } from './components/LockScreen';
 import { ReelStudio } from './components/ReelStudio';
+import { useLogoAsset } from './hooks/useLogoAsset';
 import {
   DEFAULT_CARD_DRAFT,
+  DEFAULT_LOGO_PREFS,
   DEFAULT_VIDEO_DRAFT,
   type CardDraft,
+  type LogoPrefs,
   type StudioMode,
   type VideoDraft,
 } from './types';
 import { loadLocalAdorFont } from './utils/fonts';
 import {
-  clearAllDraftsAndSession,
+  CARD_DRAFT_KEY,
+  clearAllDrafts,
   INACTIVITY_LIMIT_MS,
   isSessionExpired,
   loadCardDraft,
+  loadLogoPrefs,
   loadVideoDraft,
   readLastActiveTimestamp,
   saveCardDraft,
+  saveLogoPrefs,
   saveVideoDraft,
   touchLastActiveTimestamp,
+  VIDEO_DRAFT_KEY,
 } from './utils/storage';
 
 const SAVE_DEBOUNCE_MS = 350;
 const ACTIVITY_THROTTLE_MS = 5000;
 const EXPIRY_CHECK_INTERVAL_MS = 10_000;
 
-function readInitialDrafts(): { card: CardDraft; video: VideoDraft } {
+function readInitialState(): {
+  card: CardDraft;
+  video: VideoDraft;
+  logo: LogoPrefs;
+  didAutoReset: boolean;
+} {
   if (isSessionExpired()) {
-    clearAllDraftsAndSession();
+    clearAllDrafts();
+    touchLastActiveTimestamp(Date.now());
     return {
       card: { ...DEFAULT_CARD_DRAFT },
       video: { ...DEFAULT_VIDEO_DRAFT },
+      logo: { ...DEFAULT_LOGO_PREFS },
+      didAutoReset: true,
     };
   }
+  touchLastActiveTimestamp(Date.now());
   return {
     card: loadCardDraft(),
     video: loadVideoDraft(),
+    logo: loadLogoPrefs(),
+    didAutoReset: false,
   };
 }
 
 export default function App() {
-  const initialDrafts = useRef<{ card: CardDraft; video: VideoDraft } | null>(null);
-  if (initialDrafts.current === null) {
-    initialDrafts.current = readInitialDrafts();
+  const initialRef = useRef<{
+    card: CardDraft;
+    video: VideoDraft;
+    logo: LogoPrefs;
+    didAutoReset: boolean;
+  } | null>(null);
+
+  if (initialRef.current === null) {
+    initialRef.current = readInitialState();
   }
 
-  const [isUnlocked, setIsUnlocked] = useState(false);
   const [mode, setMode] = useState<StudioMode>('card');
-  const [cardDraft, setCardDraft] = useState<CardDraft>(initialDrafts.current.card);
-  const [videoDraft, setVideoDraft] = useState<VideoDraft>(initialDrafts.current.video);
+  const [cardDraft, setCardDraft] = useState<CardDraft>(initialRef.current.card);
+  const [videoDraft, setVideoDraft] = useState<VideoDraft>(initialRef.current.video);
+  const [logoPrefs, setLogoPrefs] = useState<LogoPrefs>(initialRef.current.logo);
   const [customAdorLoaded, setCustomAdorLoaded] = useState(false);
   const [resetToken, setResetToken] = useState(0);
+  const [cleanupNotice, setCleanupNotice] = useState<string | null>(
+    initialRef.current.didAutoReset
+      ? 'Workspace cleared after 15 minutes of inactivity.'
+      : null
+  );
 
   const cardSaveTimerRef = useRef<number | null>(null);
   const videoSaveTimerRef = useRef<number | null>(null);
+  const logoSaveTimerRef = useRef<number | null>(null);
   const lastTouchRef = useRef<number>(Date.now());
-  const isUnlockedRef = useRef(isUnlocked);
-
-  useEffect(() => {
-    isUnlockedRef.current = isUnlocked;
-  }, [isUnlocked]);
 
   const cancelPendingSaves = useCallback(() => {
     if (cardSaveTimerRef.current !== null) {
@@ -72,91 +96,117 @@ export default function App() {
       window.clearTimeout(videoSaveTimerRef.current);
       videoSaveTimerRef.current = null;
     }
+    if (logoSaveTimerRef.current !== null) {
+      window.clearTimeout(logoSaveTimerRef.current);
+      logoSaveTimerRef.current = null;
+    }
   }, []);
 
+  const handleUpdateLogoPrefs = useCallback((patch: Partial<LogoPrefs>) => {
+    setLogoPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      if (logoSaveTimerRef.current !== null) {
+        window.clearTimeout(logoSaveTimerRef.current);
+      }
+      logoSaveTimerRef.current = window.setTimeout(() => {
+        saveLogoPrefs(next);
+        logoSaveTimerRef.current = null;
+      }, SAVE_DEBOUNCE_MS);
+      return next;
+    });
+  }, []);
+
+  const handleLogoFileNameChange = useCallback(
+    (fileName: string | null) => {
+      handleUpdateLogoPrefs({ fileName });
+    },
+    [handleUpdateLogoPrefs]
+  );
+
+  const logo = useLogoAsset({
+    resetToken,
+    onFileNameChange: handleLogoFileNameChange,
+  });
+
   /**
-   * Perform full 15-minute auto-cleanup: clear localStorage drafts,
-   * reset React state and in-memory media, and re-lock the app.
+   * 15-minute auto-cleanup without lock screen: wipes cardDraft, videoDraft, logo prefs,
+   * and active in-memory image/video/audio/logo assets cleanly.
    */
-  const performAutoCleanupAndLock = useCallback(() => {
+  const performAutoCleanup = useCallback(() => {
     cancelPendingSaves();
-    clearAllDraftsAndSession();
+    clearAllDrafts();
+    const now = Date.now();
+    lastTouchRef.current = now;
+    touchLastActiveTimestamp(now);
     setCardDraft({ ...DEFAULT_CARD_DRAFT });
     setVideoDraft({ ...DEFAULT_VIDEO_DRAFT });
-    setMode('card');
+    setLogoPrefs({ ...DEFAULT_LOGO_PREFS });
     setResetToken((prev) => prev + 1);
-    setIsUnlocked(false);
+    setCleanupNotice('Workspace cleared after 15 minutes of inactivity.');
   }, [cancelPendingSaves]);
 
   const checkExpiryAndCleanup = useCallback(() => {
     const lastActive = readLastActiveTimestamp();
     if (lastActive === null) return false;
     if (Date.now() - lastActive >= INACTIVITY_LIMIT_MS) {
-      performAutoCleanupAndLock();
+      performAutoCleanup();
       return true;
     }
     return false;
-  }, [performAutoCleanupAndLock]);
+  }, [performAutoCleanup]);
 
-  const handleUnlock = useCallback(() => {
-    // Re-verify expiration right as the user unlocks in case tab sat on lock screen > 15m
-    const expired = checkExpiryAndCleanup();
-    if (expired) {
-      setCardDraft({ ...DEFAULT_CARD_DRAFT });
-      setVideoDraft({ ...DEFAULT_VIDEO_DRAFT });
-    } else {
-      setCardDraft(loadCardDraft());
-      setVideoDraft(loadVideoDraft());
-    }
-    const now = Date.now();
-    lastTouchRef.current = now;
-    touchLastActiveTimestamp(now);
-    setIsUnlocked(true);
-  }, [checkExpiryAndCleanup]);
-
-  const handleManualLock = useCallback(() => {
-    // Flush any pending debounced edits before returning to lock screen
-    cancelPendingSaves();
-    if (isUnlockedRef.current) {
-      saveCardDraft(cardDraft);
-      saveVideoDraft(videoDraft);
-      touchLastActiveTimestamp(Date.now());
-    }
-    setIsUnlocked(false);
-  }, [cancelPendingSaves, cardDraft, videoDraft]);
-
-  // Debounced auto-save for independent `cardDraft`
   const handleCardDraftChange = useCallback((next: CardDraft) => {
     setCardDraft(next);
     if (cardSaveTimerRef.current !== null) {
       window.clearTimeout(cardSaveTimerRef.current);
     }
     cardSaveTimerRef.current = window.setTimeout(() => {
-      if (isUnlockedRef.current) {
-        saveCardDraft(next);
-      }
+      saveCardDraft(next);
       cardSaveTimerRef.current = null;
     }, SAVE_DEBOUNCE_MS);
   }, []);
 
-  // Debounced auto-save for independent `videoDraft`
   const handleVideoDraftChange = useCallback((next: VideoDraft) => {
     setVideoDraft(next);
     if (videoSaveTimerRef.current !== null) {
       window.clearTimeout(videoSaveTimerRef.current);
     }
     videoSaveTimerRef.current = window.setTimeout(() => {
-      if (isUnlockedRef.current) {
-        saveVideoDraft(next);
-      }
+      saveVideoDraft(next);
       videoSaveTimerRef.current = null;
     }, SAVE_DEBOUNCE_MS);
   }, []);
 
-  // Track user activity, page visibility, and periodic 15-minute expiry checks
+  const handleResetActiveDraft = useCallback(() => {
+    if (mode === 'card') {
+      if (cardSaveTimerRef.current !== null) {
+        window.clearTimeout(cardSaveTimerRef.current);
+        cardSaveTimerRef.current = null;
+      }
+      try {
+        window.localStorage.removeItem(CARD_DRAFT_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+      setCardDraft({ ...DEFAULT_CARD_DRAFT });
+    } else {
+      if (videoSaveTimerRef.current !== null) {
+        window.clearTimeout(videoSaveTimerRef.current);
+        videoSaveTimerRef.current = null;
+      }
+      try {
+        window.localStorage.removeItem(VIDEO_DRAFT_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+      setVideoDraft({ ...DEFAULT_VIDEO_DRAFT });
+    }
+    setResetToken((prev) => prev + 1);
+    setCleanupNotice(`Reset ${mode === 'card' ? 'Card 1:1' : 'Reel 9:16'} draft.`);
+  }, [mode]);
+
   useEffect(() => {
     const handleActivity = () => {
-      if (!isUnlockedRef.current) return;
       const now = Date.now();
       if (now - lastTouchRef.current >= ACTIVITY_THROTTLE_MS) {
         lastTouchRef.current = now;
@@ -166,18 +216,14 @@ export default function App() {
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        if (isUnlockedRef.current) {
-          touchLastActiveTimestamp(Date.now());
-        }
+        touchLastActiveTimestamp(Date.now());
       } else {
         checkExpiryAndCleanup();
       }
     };
 
     const handlePageHide = () => {
-      if (isUnlockedRef.current) {
-        touchLastActiveTimestamp(Date.now());
-      }
+      touchLastActiveTimestamp(Date.now());
     };
 
     const activityEvents: Array<keyof WindowEventMap> = [
@@ -219,63 +265,84 @@ export default function App() {
     return ok;
   }, []);
 
-  if (!isUnlocked) {
-    return <LockScreen onUnlock={handleUnlock} />;
-  }
-
   return (
-    <div className="min-h-dvh w-full bg-[#FAFAFB] text-slate-900 flex flex-col animate-studio-in">
-      <header className="sticky top-0 z-30 h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200/80">
-        <div className="h-full max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-6">
-          <span className="text-[17px] font-semibold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-            Katha Studio
-          </span>
+    <div className="min-h-dvh w-full bg-[#FEFCE8] text-[#1F2937] flex flex-col animate-studio-in">
+      <header className="sticky top-0 z-30 h-16 bg-[#FFFBEB]/95 backdrop-blur-sm border-b border-[#FDE047]">
+        <div className="h-full max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-6">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {logo.logoAsset && logoPrefs.visible && (
+              <img
+                src={logo.logoAsset.activeUrl}
+                alt="MBT Studio logo"
+                className="w-7 h-7 object-contain rounded"
+              />
+            )}
+            <span className="text-[18px] font-bold tracking-tight text-[#1F2937] whitespace-nowrap">
+              MBT Studio
+            </span>
+          </div>
 
-          <nav
-            aria-label="Studio mode"
-            className="flex items-center gap-6 h-full"
-          >
+          <nav aria-label="Studio mode" className="flex items-center gap-6 h-full">
             <button
               type="button"
               onClick={() => setMode('card')}
-              className={`h-full relative text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#157A7A] rounded-sm ${
+              className={`h-full relative text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EAB308] rounded-sm ${
                 mode === 'card'
-                  ? 'text-[#157A7A]'
-                  : 'text-slate-500 hover:text-slate-900'
+                  ? 'text-[#1F2937]'
+                  : 'text-[#6B7280] hover:text-[#1F2937]'
               }`}
             >
               Card 1:1
               {mode === 'card' && (
-                <span className="absolute bottom-0 inset-x-0 h-[2px] bg-[#157A7A] rounded-t-full" />
+                <span className="absolute bottom-0 inset-x-0 h-[3px] bg-[#1F2937] rounded-t-full" />
               )}
             </button>
 
             <button
               type="button"
               onClick={() => setMode('video')}
-              className={`h-full relative text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#157A7A] rounded-sm ${
+              className={`h-full relative text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EAB308] rounded-sm ${
                 mode === 'video'
-                  ? 'text-[#157A7A]'
-                  : 'text-slate-500 hover:text-slate-900'
+                  ? 'text-[#1F2937]'
+                  : 'text-[#6B7280] hover:text-[#1F2937]'
               }`}
             >
               Reel 9:16
               {mode === 'video' && (
-                <span className="absolute bottom-0 inset-x-0 h-[2px] bg-[#157A7A] rounded-t-full" />
+                <span className="absolute bottom-0 inset-x-0 h-[3px] bg-[#1F2937] rounded-t-full" />
               )}
             </button>
           </nav>
 
           <button
             type="button"
-            onClick={handleManualLock}
-            className="h-9 px-3.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 transition-colors hover:border-[#157A7A]/40 hover:bg-[#EBF5F5]/60 hover:text-[#0E5858] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#157A7A] cursor-pointer whitespace-nowrap shrink-0"
+            onClick={handleResetActiveDraft}
+            className="h-9 px-3.5 rounded-lg border border-[#EAB308] bg-[#FEF9C3] text-xs font-medium text-[#1F2937] inline-flex items-center gap-1.5 transition-colors hover:bg-[#FEF08A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Lock className="w-3.5 h-3.5" />
-            <span>Lock</span>
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Clear Draft</span>
           </button>
         </div>
       </header>
+
+      {cleanupNotice && (
+        <div className="w-full max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-8 pt-4">
+          <div
+            role="status"
+            className="flex items-center justify-between gap-3 rounded-xl border border-[#EAB308] bg-[#FEF9C3] px-4 py-2.5 text-xs font-medium text-[#713F12]"
+          >
+            <span>{cleanupNotice}</span>
+            <button
+              type="button"
+              onClick={() => setCleanupNotice(null)}
+              aria-label="Dismiss notice"
+              className="p-0.5 text-[#713F12] hover:text-[#1F2937] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       <main className="flex-1">
         {mode === 'card' ? (
@@ -284,6 +351,18 @@ export default function App() {
             onChange={handleCardDraftChange}
             customAdorLoaded={customAdorLoaded}
             onLoadCustomFont={handleLoadCustomFont}
+            resetToken={resetToken}
+            logoPrefs={logoPrefs}
+            logoAsset={logo.logoAsset}
+            logoElement={logo.logoElement}
+            isRemovingLogoBg={logo.isRemovingLogoBg}
+            logoBgProgress={logo.logoBgProgress}
+            logoNote={logo.logoNote}
+            onUpdateLogoPrefs={handleUpdateLogoPrefs}
+            onSelectLogoFile={(file) => void logo.selectLogoFile(file)}
+            onRemoveLogo={logo.clearLogo}
+            onRemoveLogoBackground={() => void logo.removeLogoBackground()}
+            onRestoreOriginalLogo={() => void logo.restoreOriginalLogo()}
           />
         ) : (
           <ReelStudio
@@ -291,6 +370,17 @@ export default function App() {
             onChange={handleVideoDraftChange}
             customAdorLoaded={customAdorLoaded}
             resetToken={resetToken}
+            logoPrefs={logoPrefs}
+            logoAsset={logo.logoAsset}
+            logoElement={logo.logoElement}
+            isRemovingLogoBg={logo.isRemovingLogoBg}
+            logoBgProgress={logo.logoBgProgress}
+            logoNote={logo.logoNote}
+            onUpdateLogoPrefs={handleUpdateLogoPrefs}
+            onSelectLogoFile={(file) => void logo.selectLogoFile(file)}
+            onRemoveLogo={logo.clearLogo}
+            onRemoveLogoBackground={() => void logo.removeLogoBackground()}
+            onRestoreOriginalLogo={() => void logo.restoreOriginalLogo()}
           />
         )}
       </main>

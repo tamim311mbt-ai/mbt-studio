@@ -1,33 +1,87 @@
 import {
-  AlignChoice,
-  CardDraft,
   DEFAULT_CARD_DRAFT,
+  DEFAULT_LOGO_PREFS,
   DEFAULT_VIDEO_DRAFT,
-  FontChoice,
-  HighlightStyle,
-  KineticStyle,
-  ThemeChoice,
-  VideoDraft,
+  type AlignChoice,
+  type CardDraft,
+  type FontChoice,
+  type LogoPrefs,
+  type MediaKind,
+  type MediaPlacement,
+  type MediaTransformPrefs,
+  type MotionMode,
+  type MotionPreset,
+  type SurfaceChoice,
+  type VideoDraft,
 } from '../types';
 
 export const CARD_DRAFT_KEY = 'cardDraft';
 export const VIDEO_DRAFT_KEY = 'videoDraft';
-export const LAST_ACTIVE_KEY = 'katha_last_active_at';
+export const LOGO_PREFS_KEY = 'mbt_logo_prefs';
+export const LAST_ACTIVE_KEY = 'mbt_last_active_at';
 export const INACTIVITY_LIMIT_MS = 900_000; // 15 minutes
 
 const FONT_VALUES: ReadonlySet<string> = new Set<FontChoice>(['ador', 'hind']);
-const THEME_VALUES: ReadonlySet<string> = new Set<ThemeChoice>(['light', 'teal']);
+const SURFACE_VALUES: ReadonlySet<string> = new Set<SurfaceChoice>(['soft', 'cream', 'white', 'dark']);
 const ALIGN_VALUES: ReadonlySet<string> = new Set<AlignChoice>(['left', 'center', 'right']);
-const KINETIC_VALUES: ReadonlySet<string> = new Set<KineticStyle>(['word', 'line']);
-const HIGHLIGHT_VALUES: ReadonlySet<string> = new Set<HighlightStyle>(['band', 'color']);
+const MOTION_MODE_VALUES: ReadonlySet<string> = new Set<MotionMode>(['auto', 'manual']);
+const MOTION_PRESET_VALUES: ReadonlySet<string> = new Set<MotionPreset>([
+  'elasticPop',
+  'maskSlideUp',
+  'blurFocusIn',
+  'whipSkew',
+  'typeCascade',
+  'driftExit',
+]);
+const PLACEMENT_VALUES: ReadonlySet<string> = new Set<MediaPlacement>(['background', 'overlay']);
+const MEDIA_KIND_VALUES: ReadonlySet<string> = new Set<MediaKind>(['image', 'video']);
+const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, value));
 }
 
+function sanitizeHexColor(value: unknown, fallback: string): string {
+  if (typeof value === 'string' && HEX_COLOR_REGEX.test(value.trim())) {
+    return value.trim().toUpperCase();
+  }
+  return fallback;
+}
+
+function sanitizeSurface(value: unknown, fallback: SurfaceChoice): SurfaceChoice {
+  const str = String(value);
+  if (SURFACE_VALUES.has(str)) return str as SurfaceChoice;
+  // Gracefully map old theme names without breaking drafts
+  if (str === 'light') return 'cream';
+  if (str === 'teal') return 'soft';
+  return fallback;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function sanitizeMediaPrefs(
+  parsed: Record<string, unknown>,
+  fallback: MediaTransformPrefs
+): MediaTransformPrefs {
+  return {
+    mediaScale: clampNumber(parsed.mediaScale, 0.25, 3.0, fallback.mediaScale),
+    mediaOffsetX: clampNumber(parsed.mediaOffsetX, -100, 100, fallback.mediaOffsetX),
+    mediaOffsetY: clampNumber(parsed.mediaOffsetY, -100, 100, fallback.mediaOffsetY),
+    mediaPlacement: PLACEMENT_VALUES.has(String(parsed.mediaPlacement))
+      ? (parsed.mediaPlacement as MediaPlacement)
+      : fallback.mediaPlacement,
+    mediaOpacity: clampNumber(parsed.mediaOpacity, 0.15, 1.0, fallback.mediaOpacity),
+    mediaScrim: clampNumber(parsed.mediaScrim, 0, 0.7, fallback.mediaScrim),
+    autoRemoveBg:
+      typeof parsed.autoRemoveBg === 'boolean' ? parsed.autoRemoveBg : fallback.autoRemoveBg,
+    mediaName: typeof parsed.mediaName === 'string' ? parsed.mediaName : null,
+    mediaKind: MEDIA_KIND_VALUES.has(String(parsed.mediaKind))
+      ? (parsed.mediaKind as MediaKind)
+      : null,
+  };
 }
 
 /**
@@ -52,13 +106,10 @@ export function loadCardDraft(): CardDraft {
       align: ALIGN_VALUES.has(String(parsed.align))
         ? (parsed.align as AlignChoice)
         : DEFAULT_CARD_DRAFT.align,
-      theme: THEME_VALUES.has(String(parsed.theme))
-        ? (parsed.theme as ThemeChoice)
-        : DEFAULT_CARD_DRAFT.theme,
+      surface: sanitizeSurface(parsed.surface ?? parsed.theme, DEFAULT_CARD_DRAFT.surface),
       padding: clampNumber(parsed.padding, 96, 360, DEFAULT_CARD_DRAFT.padding),
-      highlightStyle: HIGHLIGHT_VALUES.has(String(parsed.highlightStyle))
-        ? (parsed.highlightStyle as HighlightStyle)
-        : DEFAULT_CARD_DRAFT.highlightStyle,
+      highlightColor: sanitizeHexColor(parsed.highlightColor, DEFAULT_CARD_DRAFT.highlightColor),
+      ...sanitizeMediaPrefs(parsed, DEFAULT_CARD_DRAFT),
     };
   } catch {
     return { ...DEFAULT_CARD_DRAFT };
@@ -67,16 +118,24 @@ export function loadCardDraft(): CardDraft {
 
 export function saveCardDraft(draft: CardDraft): void {
   try {
-    // Persist only active schema fields; never carry over legacy keys.
     const sanitized: CardDraft = {
       text: draft.text,
       font: draft.font,
       fontSize: draft.fontSize,
       lineHeight: draft.lineHeight,
       align: draft.align,
-      theme: draft.theme,
+      surface: draft.surface,
       padding: draft.padding,
-      highlightStyle: draft.highlightStyle,
+      highlightColor: sanitizeHexColor(draft.highlightColor, DEFAULT_CARD_DRAFT.highlightColor),
+      mediaScale: clampNumber(draft.mediaScale, 0.25, 3.0, 1.0),
+      mediaOffsetX: clampNumber(draft.mediaOffsetX, -100, 100, 0),
+      mediaOffsetY: clampNumber(draft.mediaOffsetY, -100, 100, 0),
+      mediaPlacement: draft.mediaPlacement,
+      mediaOpacity: clampNumber(draft.mediaOpacity, 0.15, 1.0, 1.0),
+      mediaScrim: clampNumber(draft.mediaScrim, 0, 0.7, 0.2),
+      autoRemoveBg: draft.autoRemoveBg,
+      mediaName: draft.mediaName,
+      mediaKind: draft.mediaKind,
     };
     window.localStorage.setItem(CARD_DRAFT_KEY, JSON.stringify(sanitized));
   } catch {
@@ -110,16 +169,23 @@ export function loadVideoDraft(): VideoDraft {
         ? (parsed.font as FontChoice)
         : DEFAULT_VIDEO_DRAFT.font,
       fontSize: clampNumber(parsed.fontSize, 38, 96, DEFAULT_VIDEO_DRAFT.fontSize),
-      theme: THEME_VALUES.has(String(parsed.theme))
-        ? (parsed.theme as ThemeChoice)
-        : DEFAULT_VIDEO_DRAFT.theme,
-      kineticStyle: KINETIC_VALUES.has(String(parsed.kineticStyle))
-        ? (parsed.kineticStyle as KineticStyle)
-        : DEFAULT_VIDEO_DRAFT.kineticStyle,
+      surface: sanitizeSurface(parsed.surface ?? parsed.theme, DEFAULT_VIDEO_DRAFT.surface),
+      motionMode: MOTION_MODE_VALUES.has(String(parsed.motionMode))
+        ? (parsed.motionMode as MotionMode)
+        : DEFAULT_VIDEO_DRAFT.motionMode,
+      motionPreset: MOTION_PRESET_VALUES.has(String(parsed.motionPreset))
+        ? (parsed.motionPreset as MotionPreset)
+        : DEFAULT_VIDEO_DRAFT.motionPreset,
+      enableDriftExit:
+        typeof parsed.enableDriftExit === 'boolean'
+          ? parsed.enableDriftExit
+          : DEFAULT_VIDEO_DRAFT.enableDriftExit,
       showMicGraphic:
         typeof parsed.showMicGraphic === 'boolean'
           ? parsed.showMicGraphic
           : DEFAULT_VIDEO_DRAFT.showMicGraphic,
+      highlightColor: sanitizeHexColor(parsed.highlightColor, DEFAULT_VIDEO_DRAFT.highlightColor),
+      ...sanitizeMediaPrefs(parsed, DEFAULT_VIDEO_DRAFT),
     };
   } catch {
     return { ...DEFAULT_VIDEO_DRAFT };
@@ -133,9 +199,21 @@ export function saveVideoDraft(draft: VideoDraft): void {
       syncOffsetMs: clampNumber(draft.syncOffsetMs, -5000, 5000, 0),
       font: draft.font,
       fontSize: draft.fontSize,
-      theme: draft.theme,
-      kineticStyle: draft.kineticStyle,
+      surface: draft.surface,
+      motionMode: draft.motionMode,
+      motionPreset: draft.motionPreset,
+      enableDriftExit: draft.enableDriftExit,
       showMicGraphic: draft.showMicGraphic,
+      highlightColor: sanitizeHexColor(draft.highlightColor, DEFAULT_VIDEO_DRAFT.highlightColor),
+      mediaScale: clampNumber(draft.mediaScale, 0.25, 3.0, 1.0),
+      mediaOffsetX: clampNumber(draft.mediaOffsetX, -100, 100, 0),
+      mediaOffsetY: clampNumber(draft.mediaOffsetY, -100, 100, 0),
+      mediaPlacement: draft.mediaPlacement,
+      mediaOpacity: clampNumber(draft.mediaOpacity, 0.15, 1.0, 1.0),
+      mediaScrim: clampNumber(draft.mediaScrim, 0, 0.7, 0.2),
+      autoRemoveBg: draft.autoRemoveBg,
+      mediaName: draft.mediaName,
+      mediaKind: draft.mediaKind,
     };
     window.localStorage.setItem(VIDEO_DRAFT_KEY, JSON.stringify(sanitized));
   } catch {
@@ -168,10 +246,45 @@ export function isSessionExpired(now: number = Date.now()): boolean {
   return now - lastActive >= INACTIVITY_LIMIT_MS;
 }
 
-export function clearAllDraftsAndSession(): void {
+export function loadLogoPrefs(): LogoPrefs {
+  try {
+    const raw = window.localStorage.getItem(LOGO_PREFS_KEY);
+    if (!raw) return { ...DEFAULT_LOGO_PREFS };
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) return { ...DEFAULT_LOGO_PREFS };
+
+    return {
+      visible: typeof parsed.visible === 'boolean' ? parsed.visible : DEFAULT_LOGO_PREFS.visible,
+      scale: clampNumber(parsed.scale, 0.4, 2.2, DEFAULT_LOGO_PREFS.scale),
+      padding: clampNumber(parsed.padding, 36, 220, DEFAULT_LOGO_PREFS.padding),
+      opacity: clampNumber(parsed.opacity, 0.25, 1.0, DEFAULT_LOGO_PREFS.opacity),
+      fileName: typeof parsed.fileName === 'string' ? parsed.fileName : null,
+    };
+  } catch {
+    return { ...DEFAULT_LOGO_PREFS };
+  }
+}
+
+export function saveLogoPrefs(prefs: LogoPrefs): void {
+  try {
+    const sanitized: LogoPrefs = {
+      visible: prefs.visible,
+      scale: clampNumber(prefs.scale, 0.4, 2.2, 1.0),
+      padding: clampNumber(prefs.padding, 36, 220, 96),
+      opacity: clampNumber(prefs.opacity, 0.25, 1.0, 0.95),
+      fileName: prefs.fileName,
+    };
+    window.localStorage.setItem(LOGO_PREFS_KEY, JSON.stringify(sanitized));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+export function clearAllDrafts(): void {
   try {
     window.localStorage.removeItem(CARD_DRAFT_KEY);
     window.localStorage.removeItem(VIDEO_DRAFT_KEY);
+    window.localStorage.removeItem(LOGO_PREFS_KEY);
     window.localStorage.removeItem(LAST_ACTIVE_KEY);
   } catch {
     // Ignore storage failures.

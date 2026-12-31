@@ -1,29 +1,54 @@
 export type FontChoice = 'ador' | 'hind';
-export type ThemeChoice = 'light' | 'teal';
+export type SurfaceChoice = 'soft' | 'cream' | 'white' | 'dark';
 export type AlignChoice = 'left' | 'center' | 'right';
 export type StudioMode = 'card' | 'video';
-export type KineticStyle = 'word' | 'line';
-export type HighlightStyle = 'band' | 'color';
+export type MediaPlacement = 'background' | 'overlay';
+export type MediaKind = 'image' | 'video';
 
-export interface CardDraft {
-  text: string;
-  font: FontChoice;
-  fontSize: number; // Logical px on 2048x2048 canvas (48 - 140)
-  lineHeight: number; // Multiplier (1.25 - 1.9)
-  align: AlignChoice;
-  theme: ThemeChoice;
-  padding: number; // Logical px on 2048x2048 canvas (100 - 320)
-  highlightStyle: HighlightStyle;
+export type MotionPreset =
+  | 'elasticPop'
+  | 'maskSlideUp'
+  | 'blurFocusIn'
+  | 'whipSkew'
+  | 'typeCascade'
+  | 'driftExit';
+
+export type MotionMode = 'auto' | 'manual';
+
+export interface MediaTransformPrefs {
+  mediaScale: number; // 0.25 to 3.0
+  mediaOffsetX: number; // -100 to 100 (% of canvas half-width)
+  mediaOffsetY: number; // -100 to 100 (% of canvas half-height)
+  mediaPlacement: MediaPlacement;
+  mediaOpacity: number; // 0.15 to 1.0
+  mediaScrim: number; // 0 to 0.7 (subtle overlay for text readability when behind text)
+  autoRemoveBg: boolean;
+  mediaName: string | null;
+  mediaKind: MediaKind | null;
 }
 
-export interface VideoDraft {
+export interface CardDraft extends MediaTransformPrefs {
+  text: string;
+  font: FontChoice;
+  fontSize: number; // Logical px on 2048x2048 canvas (44 - 144)
+  lineHeight: number; // Multiplier (1.48 - 2.0)
+  align: AlignChoice;
+  surface: SurfaceChoice;
+  padding: number; // Logical px on 2048x2048 canvas (96 - 340)
+  highlightColor: string; // Hex color for highlight pill/box (text is always #FFFFFF)
+}
+
+export interface VideoDraft extends MediaTransformPrefs {
   subtitleText: string;
   syncOffsetMs: number; // -5000 to +5000 ms
   font: FontChoice;
-  fontSize: number; // Logical px on 1080x1920 canvas (42 - 92)
-  theme: ThemeChoice;
-  kineticStyle: KineticStyle;
+  fontSize: number; // Logical px on 1080x1920 canvas (38 - 94)
+  surface: SurfaceChoice;
+  motionMode: MotionMode;
+  motionPreset: MotionPreset;
+  enableDriftExit: boolean;
   showMicGraphic: boolean;
+  highlightColor: string; // Hex color for highlight pill/box (text is always #FFFFFF)
 }
 
 export interface TextSpan {
@@ -33,6 +58,7 @@ export interface TextSpan {
 
 export interface SubtitleCue {
   id: string;
+  index: number;
   startSec: number;
   endSec: number;
   text: string;
@@ -40,15 +66,79 @@ export interface SubtitleCue {
   words: TextSpan[];
 }
 
+export interface LogoPrefs {
+  visible: boolean;
+  scale: number; // 0.4 to 2.2
+  padding: number; // Logical px from top-right corner on 2048px card scale (36 - 220)
+  opacity: number; // 0.25 to 1.0
+  fileName: string | null;
+}
+
+export interface ActiveMediaAsset {
+  kind: MediaKind;
+  fileName: string;
+  originalUrl: string;
+  activeUrl: string;
+  bgRemoved: boolean;
+  removalMethod: 'none' | 'imgly' | 'canvas-fallback';
+  width: number;
+  height: number;
+}
+
+export const DEFAULT_LOGO_PREFS: LogoPrefs = {
+  visible: true,
+  scale: 1.0,
+  padding: 96,
+  opacity: 0.95,
+  fileName: null,
+};
+
+export const HIGHLIGHT_COLOR_PRESETS: Array<{ label: string; hex: string }> = [
+  { label: 'Charcoal', hex: '#1F2937' },
+  { label: 'Amber', hex: '#B45309' },
+  { label: 'Crimson', hex: '#B91C1C' },
+  { label: 'Espresso', hex: '#7C2D12' },
+  { label: 'Forest', hex: '#15803D' },
+  { label: 'Indigo', hex: '#4338CA' },
+  { label: 'Berry', hex: '#BE185D' },
+  { label: 'Slate', hex: '#334155' },
+];
+
+export const MOTION_PRESET_OPTIONS: Array<{
+  value: MotionPreset;
+  label: string;
+  description: string;
+}> = [
+  { value: 'elasticPop', label: 'Elastic Pop', description: 'Overshoot spring scale & settle' },
+  { value: 'maskSlideUp', label: 'Mask Slide Up', description: 'Clipped baseline reveal' },
+  { value: 'blurFocusIn', label: 'Blur Focus', description: 'Defocus-to-sharp entrance' },
+  { value: 'whipSkew', label: 'Whip Skew', description: 'Directional snap & skew settle' },
+  { value: 'typeCascade', label: 'Type Cascade', description: 'Staggered word wave reveal' },
+  { value: 'driftExit', label: 'Drift Exit', description: 'Soft decelerated drift motion' },
+];
+
+export const DEFAULT_MEDIA_PREFS: MediaTransformPrefs = {
+  mediaScale: 1.0,
+  mediaOffsetX: 0,
+  mediaOffsetY: 0,
+  mediaPlacement: 'background',
+  mediaOpacity: 1.0,
+  mediaScrim: 0.2,
+  autoRemoveBg: false,
+  mediaName: null,
+  mediaKind: null,
+};
+
 export const DEFAULT_CARD_DRAFT: CardDraft = {
   text: 'কিছু কথা খুব ==নীরবে== মনে গেঁথে যায়, যা কখনো *ভুলে যাওয়া* যায় না।\n\nSilence often speaks louder than a thousand words.',
   font: 'ador',
   fontSize: 82,
-  lineHeight: 1.52,
+  lineHeight: 1.56,
   align: 'center',
-  theme: 'light',
+  surface: 'soft',
   padding: 192,
-  highlightStyle: 'band',
+  highlightColor: '#B45309',
+  ...DEFAULT_MEDIA_PREFS,
 };
 
 export const DEFAULT_VIDEO_DRAFT: VideoDraft = {
@@ -74,7 +164,11 @@ Every quiet step carries ==meaning== forward`,
   syncOffsetMs: 0,
   font: 'ador',
   fontSize: 64,
-  theme: 'teal',
-  kineticStyle: 'word',
+  surface: 'soft',
+  motionMode: 'auto',
+  motionPreset: 'elasticPop',
+  enableDriftExit: true,
   showMicGraphic: true,
+  highlightColor: '#1F2937',
+  ...DEFAULT_MEDIA_PREFS,
 };

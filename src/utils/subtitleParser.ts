@@ -62,6 +62,7 @@ function buildCue(index: number, startSec: number, endSec: number, rawLines: str
 
   return {
     id: `cue-${index}-${Math.round(safeStart * 1000)}`,
+    index,
     startSec: safeStart,
     endSec: safeEnd,
     text,
@@ -193,6 +194,9 @@ export function parseSubtitles(input: string): ParseResult {
   }
 
   cues.sort((a, b) => a.startSec - b.startSec);
+  cues.forEach((cue, idx) => {
+    cue.index = idx;
+  });
   return { cues, skippedPunctuationCount };
 }
 

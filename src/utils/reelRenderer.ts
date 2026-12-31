@@ -1,72 +1,46 @@
-import type { SubtitleCue, VideoDraft } from '../types';
+import type { LogoPrefs, SubtitleCue, VideoDraft } from '../types';
 import { getCanvasFontFamily } from './fonts';
+import { drawTopRightLogo } from './logoRenderer';
+import {
+  drawMediaLayerToCanvas,
+  getSurfacePalette,
+  type DrawableMediaElement,
+  type SurfacePalette,
+} from './mediaLayer';
+import {
+  computeWordMotionTransform,
+  resolveCueMotionPreset,
+} from './motionEngine';
 import { drawRoundedRectPath } from './textParser';
 
 export const REEL_WIDTH = 1080;
 export const REEL_HEIGHT = 1920;
 
-interface CueWordLayout {
-  text: string;
-  highlighted: boolean;
-  width: number;
-  x: number;
-  y: number;
-  index: number;
+interface PillMetrics {
+  padX: number;
+  height: number;
+  radius: number;
+  gap: number;
 }
 
-interface ReelPalette {
-  bg: string;
-  bgSoft: string;
-  text: string;
-  muted: string;
-  highlightBg: string;
-  highlightText: string;
-  micStroke: string;
-  barActive: string;
-  barIdle: string;
-  progressTrack: string;
-  progressFill: string;
-}
-
-function getReelPalette(theme: VideoDraft['theme']): ReelPalette {
-  if (theme === 'teal') {
-    return {
-      bg: '#157A7A',
-      bgSoft: '#0F6262',
-      text: '#FFFFFF',
-      muted: 'rgba(255, 255, 255, 0.34)',
-      highlightBg: '#FFFFFF',
-      highlightText: '#0E5858',
-      micStroke: 'rgba(255, 255, 255, 0.92)',
-      barActive: '#FFFFFF',
-      barIdle: 'rgba(255, 255, 255, 0.28)',
-      progressTrack: 'rgba(255, 255, 255, 0.16)',
-      progressFill: 'rgba(255, 255, 255, 0.72)',
-    };
-  }
+function getPillMetrics(fontSize: number): PillMetrics {
   return {
-    bg: '#FFFFFF',
-    bgSoft: '#F2F7F7',
-    text: '#0F172A',
-    muted: 'rgba(15, 23, 42, 0.2)',
-    highlightBg: '#E1F1F1',
-    highlightText: '#0D5555',
-    micStroke: '#157A7A',
-    barActive: '#157A7A',
-    barIdle: 'rgba(21, 122, 122, 0.22)',
-    progressTrack: 'rgba(15, 23, 42, 0.08)',
-    progressFill: '#157A7A',
+    padX: fontSize * 0.25,
+    height: fontSize * 1.24,
+    radius: fontSize * 0.22,
+    gap: fontSize * 0.16,
   };
 }
 
-function easeOutCubic(t: number): number {
-  const clamped = Math.min(1, Math.max(0, t));
-  return 1 - Math.pow(1 - clamped, 3);
-}
-
-function easeInOutQuad(t: number): number {
-  const clamped = Math.min(1, Math.max(0, t));
-  return clamped < 0.5 ? 2 * clamped * clamped : 1 - Math.pow(-2 * clamped + 2, 2) / 2;
+interface CueWordLayout {
+  text: string;
+  highlighted: boolean;
+  textWidth: number;
+  pillWidth: number;
+  pillX: number;
+  drawX: number;
+  y: number;
+  index: number;
 }
 
 export function findActiveCue(cues: SubtitleCue[], effectiveTime: number): SubtitleCue | null {
@@ -79,42 +53,84 @@ export function findActiveCue(cues: SubtitleCue[], effectiveTime: number): Subti
   return null;
 }
 
-function layoutCueWords(
+/**
+ * Measure and lay out kinetic words with explicit outer gaps around every highlighted pill
+ * so adjacent words and neighboring highlight pills never fuse or bleed into each other.
+ */
+function layoutCueWordsWithIsolatedPills(
   ctx: CanvasRenderingContext2D,
   cue: SubtitleCue,
   fontSize: number,
   fontFamily: string,
   maxWidth: number,
-  centerY: number
+  centerY: number,
+  pill: PillMetrics
 ): CueWordLayout[] {
-  const lines: Array<{ items: Array<{ text: string; highlighted: boolean; width: number; index: number }>; width: number }> = [];
-  let currentLine: Array<{ text: string; highlighted: boolean; width: number; index: number }> = [];
+  interface RawPlaced {
+    text: string;
+    highlighted: boolean;
+    textWidth: number;
+    pillWidth: number;
+    slotWidth: number;
+    index: number;
+  }
+
+  const lines: Array<{ items: RawPlaced[]; width: number }> = [];
+  let currentLine: RawPlaced[] = [];
   let currentWidth = 0;
 
   ctx.font = `500 ${fontSize}px ${fontFamily}`;
   const spaceWidth = ctx.measureText(' ').width;
 
+  const computeLineWidth = (items: RawPlaced[]): number => {
+    let total = 0;
+    items.forEach((item, idx) => {
+      if (idx > 0) total += spaceWidth;
+      if (item.highlighted) {
+        const leftGap = idx === 0 ? 0 : pill.gap;
+        const rightGap = idx === items.length - 1 ? 0 : pill.gap;
+        total += leftGap + item.pillWidth + rightGap;
+      } else {
+        total += item.textWidth;
+      }
+    });
+    return total;
+  };
+
   cue.words.forEach((word, index) => {
     ctx.font = `${word.highlighted ? 700 : 500} ${fontSize}px ${fontFamily}`;
-    const wordWidth = ctx.measureText(word.text).width;
-    const needed = currentLine.length === 0 ? wordWidth : spaceWidth + wordWidth;
+    const textWidth = ctx.measureText(word.text).width;
+    const pillWidth = word.highlighted ? textWidth + pill.padX * 2 : 0;
+    const slotWidth = word.highlighted ? pillWidth + pill.gap * 2 : textWidth;
+
+    const item: RawPlaced = {
+      text: word.text,
+      highlighted: word.highlighted,
+      textWidth,
+      pillWidth,
+      slotWidth,
+      index,
+    };
+
+    const needed = currentLine.length === 0 ? slotWidth : spaceWidth + slotWidth;
 
     if (currentLine.length > 0 && currentWidth + needed > maxWidth) {
-      lines.push({ items: currentLine, width: currentWidth });
-      currentLine = [{ text: word.text, highlighted: word.highlighted, width: wordWidth, index }];
-      currentWidth = wordWidth;
+      lines.push({ items: currentLine, width: computeLineWidth(currentLine) });
+      currentLine = [item];
+      currentWidth = slotWidth;
     } else {
       if (currentLine.length > 0) currentWidth += spaceWidth;
-      currentLine.push({ text: word.text, highlighted: word.highlighted, width: wordWidth, index });
-      currentWidth += wordWidth;
+      currentLine.push(item);
+      currentWidth += slotWidth;
     }
   });
 
   if (currentLine.length > 0) {
-    lines.push({ items: currentLine, width: currentWidth });
+    lines.push({ items: currentLine, width: computeLineWidth(currentLine) });
   }
 
-  const lineStep = fontSize * 1.56;
+  // Generous vertical line spacing so stacked highlight pills never touch
+  const lineStep = fontSize * 1.62;
   const totalHeight = lines.length > 0 ? (lines.length - 1) * lineStep : 0;
   const startY = centerY - totalHeight / 2;
 
@@ -122,17 +138,41 @@ function layoutCueWords(
   lines.forEach((line, lineIdx) => {
     let cursorX = (REEL_WIDTH - line.width) / 2;
     const y = startY + lineIdx * lineStep;
-    line.items.forEach((item, itemIdx) => {
-      if (itemIdx > 0) cursorX += spaceWidth;
-      placed.push({
-        text: item.text,
-        highlighted: item.highlighted,
-        width: item.width,
-        x: cursorX,
-        y,
-        index: item.index,
-      });
-      cursorX += item.width;
+
+    line.items.forEach((item, idx) => {
+      if (idx > 0) cursorX += spaceWidth;
+
+      if (item.highlighted) {
+        const leftGap = idx === 0 ? 0 : pill.gap;
+        const rightGap = idx === line.items.length - 1 ? 0 : pill.gap;
+        const pillX = cursorX + leftGap;
+
+        placed.push({
+          text: item.text,
+          highlighted: true,
+          textWidth: item.textWidth,
+          pillWidth: item.pillWidth,
+          pillX,
+          drawX: pillX + item.pillWidth / 2,
+          y,
+          index: item.index,
+        });
+
+        cursorX += leftGap + item.pillWidth + rightGap;
+      } else {
+        placed.push({
+          text: item.text,
+          highlighted: false,
+          textWidth: item.textWidth,
+          pillWidth: 0,
+          pillX: cursorX,
+          drawX: cursorX,
+          y,
+          index: item.index,
+        });
+
+        cursorX += item.textWidth;
+      }
     });
   });
 
@@ -143,7 +183,8 @@ function drawMicrophoneGraphic(
   ctx: CanvasRenderingContext2D,
   centerX: number,
   centerY: number,
-  palette: ReelPalette,
+  palette: SurfacePalette,
+  highlightColor: string,
   frequencyData: Uint8Array | null,
   audioLevel: number,
   isPlaying: boolean,
@@ -156,26 +197,24 @@ function drawMicrophoneGraphic(
   const minBarHeight = 12;
   const micClearance = 82;
 
-  // Subtle concentric pulse ring synced to real-time audio energy
   const pulseRadius = 56 + audioLevel * 34;
   ctx.save();
   ctx.beginPath();
   ctx.arc(centerX, centerY, pulseRadius, 0, Math.PI * 2);
-  ctx.strokeStyle = palette.micStroke;
-  ctx.globalAlpha = 0.08 + audioLevel * 0.24;
+  ctx.strokeStyle = highlightColor;
+  ctx.globalAlpha = 0.14 + audioLevel * 0.28;
   ctx.lineWidth = 2.5;
   ctx.stroke();
 
   if (audioLevel > 0.06) {
     ctx.beginPath();
     ctx.arc(centerX, centerY, pulseRadius + 24 + audioLevel * 18, 0, Math.PI * 2);
-    ctx.globalAlpha = audioLevel * 0.14;
+    ctx.globalAlpha = audioLevel * 0.18;
     ctx.lineWidth = 2;
     ctx.stroke();
   }
   ctx.restore();
 
-  // Symmetrical audio-reactive waveform bars on left & right of microphone
   for (let i = 0; i < barCount; i += 1) {
     let magnitude = 0;
 
@@ -186,7 +225,6 @@ function drawMicrophoneGraphic(
       );
       magnitude = frequencyData[binIndex] / 255;
     } else if (isPlaying) {
-      // Gentle calm idle motion when previewing without audio file
       const wave = Math.sin(timeSec * 4.2 + i * 0.55) * 0.5 + 0.5;
       const taper = 1 - i / barCount;
       magnitude = 0.14 + wave * 0.28 * taper;
@@ -200,13 +238,11 @@ function drawMicrophoneGraphic(
     const offset = micClearance + i * (barWidth + barGap);
 
     ctx.fillStyle = magnitude > 0.12 ? palette.barActive : palette.barIdle;
-    ctx.globalAlpha = magnitude > 0.12 ? Math.min(1, 0.35 + magnitude * 0.65) : 1;
+    ctx.globalAlpha = magnitude > 0.12 ? Math.min(1, 0.4 + magnitude * 0.6) : 1;
 
-    // Right bar
     drawRoundedRectPath(ctx, centerX + offset, centerY - height / 2, barWidth, height, barWidth / 2);
     ctx.fill();
 
-    // Left mirrored bar
     drawRoundedRectPath(
       ctx,
       centerX - offset - barWidth,
@@ -219,46 +255,35 @@ function drawMicrophoneGraphic(
   }
   ctx.globalAlpha = 1;
 
-  // Minimal circular emblem housing the crisp vector microphone icon
   const badgeRadius = 46;
   ctx.save();
   ctx.beginPath();
   ctx.arc(centerX, centerY, badgeRadius, 0, Math.PI * 2);
-  ctx.fillStyle = palette.highlightBg;
+  ctx.fillStyle = highlightColor;
   ctx.fill();
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = palette.micStroke;
-  ctx.globalAlpha = 0.3 + audioLevel * 0.55;
-  ctx.stroke();
-  ctx.globalAlpha = 1;
 
-  // Microphone capsule
   const iconScale = 1 + audioLevel * 0.09;
   ctx.translate(centerX, centerY);
   ctx.scale(iconScale, iconScale);
 
-  ctx.strokeStyle = palette.micStroke;
-  ctx.fillStyle = palette.micStroke;
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.fillStyle = '#FFFFFF';
   ctx.lineWidth = 4;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // Capsule body
   drawRoundedRectPath(ctx, -10, -21, 20, 29, 10);
   ctx.fill();
 
-  // U-shaped stand cradle
   ctx.beginPath();
   ctx.arc(0, -2, 18, Math.PI * 0.08, Math.PI * 0.92, false);
   ctx.stroke();
 
-  // Vertical stem
   ctx.beginPath();
   ctx.moveTo(0, 16);
   ctx.lineTo(0, 25);
   ctx.stroke();
 
-  // Base foot
   ctx.beginPath();
   ctx.moveTo(-11, 25);
   ctx.lineTo(11, 25);
@@ -278,10 +303,15 @@ export interface ReelRenderParams {
   frequencyData: Uint8Array | null;
   audioLevel: number;
   customAdorLoaded: boolean;
+  mediaElement: DrawableMediaElement | null;
+  logoElement: HTMLImageElement | null;
+  logoPrefs: LogoPrefs;
 }
 
 /**
  * Draw a single animation frame of the 9:16 kinetic typography reel (1080x1920).
+ * - Isolated rounded highlight pills with pure white (#FFFFFF) text centered inside each pill.
+ * - Optional uploaded logo rendered cleanly in the top-right corner.
  */
 export function drawReelFrame({
   canvas,
@@ -294,6 +324,9 @@ export function drawReelFrame({
   frequencyData,
   audioLevel,
   customAdorLoaded,
+  mediaElement,
+  logoElement,
+  logoPrefs,
 }: ReelRenderParams): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -303,10 +336,10 @@ export function drawReelFrame({
     canvas.height = REEL_HEIGHT;
   }
 
-  const palette = getReelPalette(draft.theme);
+  const palette = getSurfacePalette(draft.surface);
+  const highlightColor = draft.highlightColor || '#1F2937';
   const fontFamily = getCanvasFontFamily(draft.font, customAdorLoaded);
 
-  // Clean surface fill with subtle radial tonal depth
   const bgGradient = ctx.createRadialGradient(
     REEL_WIDTH / 2,
     REEL_HEIGHT * 0.44,
@@ -320,119 +353,153 @@ export function drawReelFrame({
   ctx.fillStyle = bgGradient;
   ctx.fillRect(0, 0, REEL_WIDTH, REEL_HEIGHT);
 
-  // Top hairline progress bar
+  if (mediaElement && draft.mediaPlacement === 'background') {
+    drawMediaLayerToCanvas(ctx, mediaElement, REEL_WIDTH, REEL_HEIGHT, draft, draft.surface, true);
+  }
+
+  // Top hairline progress bar placed slightly below the top margin
+  const progressTop = logoElement && logoPrefs.visible ? 78 : 112;
   if (totalDuration > 0) {
     const progress = Math.min(1, Math.max(0, rawTime / totalDuration));
     ctx.fillStyle = palette.progressTrack;
-    ctx.fillRect(96, 128, REEL_WIDTH - 192, 6);
+    ctx.fillRect(96, progressTop, REEL_WIDTH - 192, 6);
     ctx.fillStyle = palette.progressFill;
-    ctx.fillRect(96, 128, (REEL_WIDTH - 192) * progress, 6);
+    ctx.fillRect(96, progressTop, (REEL_WIDTH - 192) * progress, 6);
+  }
+
+  // Top-right brand logo isolated cleanly above kinetic text area
+  if (logoElement && logoPrefs.visible) {
+    const adjustedLogoPrefs: LogoPrefs = {
+      ...logoPrefs,
+      padding: Math.max(logoPrefs.padding, 118),
+    };
+    drawTopRightLogo(ctx, logoElement, adjustedLogoPrefs, REEL_WIDTH, 1620);
   }
 
   const activeCue = findActiveCue(cues, effectiveTime);
-  const textCenterY = draft.showMicGraphic ? REEL_HEIGHT * 0.43 : REEL_HEIGHT * 0.5;
-  const maxWidth = REEL_WIDTH - 196;
+  const textCenterY = draft.showMicGraphic ? REEL_HEIGHT * 0.44 : REEL_HEIGHT * 0.5;
+  const maxWidth = REEL_WIDTH - 180;
 
   if (activeCue) {
     const duration = Math.max(0.25, activeCue.endSec - activeCue.startSec);
     const localTime = Math.max(0, effectiveTime - activeCue.startSec);
     const remaining = Math.max(0, activeCue.endSec - effectiveTime);
-
-    // Smooth exit fade in the last 220ms of the cue
-    const exitFade = remaining < 0.22 ? easeInOutQuad(remaining / 0.22) : 1;
+    const activePreset = resolveCueMotionPreset(
+      activeCue.index,
+      draft.motionMode,
+      draft.motionPreset
+    );
 
     let fontSize = draft.fontSize;
-    let layout = layoutCueWords(ctx, activeCue, fontSize, fontFamily, maxWidth, textCenterY);
+    let pill = getPillMetrics(fontSize);
+    let layout = layoutCueWordsWithIsolatedPills(
+      ctx,
+      activeCue,
+      fontSize,
+      fontFamily,
+      maxWidth,
+      textCenterY,
+      pill
+    );
 
-    // Gentle shrink if cue wraps too tall
-    const maxLineSpan = 560;
+    const maxLineSpan = 600;
     for (let attempt = 0; attempt < 8 && layout.length > 0; attempt += 1) {
       const minY = layout[0].y;
       const maxY = layout[layout.length - 1].y;
       if (maxY - minY <= maxLineSpan || fontSize <= 38) break;
       fontSize *= 0.92;
-      layout = layoutCueWords(ctx, activeCue, fontSize, fontFamily, maxWidth, textCenterY);
+      pill = getPillMetrics(fontSize);
+      layout = layoutCueWordsWithIsolatedPills(
+        ctx,
+        activeCue,
+        fontSize,
+        fontFamily,
+        maxWidth,
+        textCenterY,
+        pill
+      );
     }
 
     ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
+    const supportsFilter = typeof ctx.filter === 'string';
+    const wordCount = Math.max(1, layout.length);
 
-    const bandPadX = fontSize * 0.22;
-    const bandHeight = fontSize * 1.28;
-    const bandRadius = fontSize * 0.22;
+    for (const word of layout) {
+      const motion = computeWordMotionTransform({
+        preset: activePreset,
+        wordIndex: word.index,
+        wordCount,
+        localTime,
+        cueDuration: duration,
+        remainingTime: remaining,
+        enableDriftExit: draft.enableDriftExit,
+        fontSize,
+      });
 
-    if (draft.kineticStyle === 'line') {
-      const enterProgress = easeOutCubic(Math.min(1, localTime / Math.min(0.42, duration * 0.35)));
-      const alpha = enterProgress * exitFade;
-      const translateY = (1 - enterProgress) * 34;
+      if (motion.opacity <= 0.005) continue;
+
+      const boxWidth = word.highlighted ? word.pillWidth : word.textWidth;
+      const anchorX = word.highlighted ? word.pillX + word.pillWidth / 2 : word.drawX + word.textWidth / 2;
+      const anchorY = word.y;
 
       ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.translate(0, translateY);
 
-      // Highlight bands first
-      for (const word of layout) {
-        if (!word.highlighted) continue;
-        ctx.fillStyle = palette.highlightBg;
+      // Clipped baseline reveal mask (`maskSlideUp`)
+      if (motion.clipMaskBottomRatio !== null) {
+        const clipPadX = Math.max(24, fontSize * 0.45);
+        const clipH = pill.height + fontSize * 0.45;
+        const clipTop = anchorY - clipH / 2 - fontSize * 0.08;
+        ctx.beginPath();
+        ctx.rect(
+          anchorX - boxWidth / 2 - clipPadX,
+          clipTop,
+          boxWidth + clipPadX * 2,
+          clipH
+        );
+        ctx.clip();
+      }
+
+      ctx.globalAlpha = motion.opacity;
+
+      if (supportsFilter && motion.blurPx > 0.35) {
+        ctx.filter = `blur(${Math.min(18, motion.blurPx).toFixed(1)}px)`;
+      }
+
+      ctx.translate(anchorX + motion.offsetX, anchorY + motion.offsetY);
+      if (Math.abs(motion.skewX) > 0.002) {
+        ctx.transform(1, 0, motion.skewX, 1, 0, 0);
+      }
+      ctx.scale(motion.scaleX, motion.scaleY);
+
+      if (word.highlighted) {
+        ctx.fillStyle = highlightColor;
         drawRoundedRectPath(
           ctx,
-          word.x - bandPadX,
-          word.y - bandHeight / 2 + fontSize * 0.02,
-          word.width + bandPadX * 2,
-          bandHeight,
-          bandRadius
+          -word.pillWidth / 2,
+          -pill.height / 2,
+          word.pillWidth,
+          pill.height,
+          pill.radius
         );
         ctx.fill();
+
+        ctx.font = `700 ${fontSize}px ${fontFamily}`;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.fillText(word.text, 0, fontSize * 0.01);
+      } else {
+        ctx.font = `500 ${fontSize}px ${fontFamily}`;
+        ctx.fillStyle = palette.text;
+        ctx.textAlign = 'center';
+        ctx.fillText(word.text, 0, 0);
       }
 
-      // Draw text
-      for (const word of layout) {
-        ctx.font = `${word.highlighted ? 700 : 500} ${fontSize}px ${fontFamily}`;
-        ctx.fillStyle = word.highlighted ? palette.highlightText : palette.text;
-        ctx.fillText(word.text, word.x, word.y);
+      if (supportsFilter) {
+        ctx.filter = 'none';
       }
-
       ctx.restore();
-    } else {
-      // Word-by-word kinetic reveal synced across the cue duration
-      const wordCount = Math.max(1, layout.length);
-      const revealWindow = Math.min(duration * 0.72, wordCount * 0.34);
-      const stagger = wordCount > 1 ? revealWindow / (wordCount - 1) : 0;
-
-      for (const word of layout) {
-        const wordStart = word.index * stagger;
-        const rawProgress = (localTime - wordStart) / 0.28;
-        const reveal = easeOutCubic(Math.min(1, Math.max(0, rawProgress)));
-        const opacity = (0.14 + reveal * 0.86) * exitFade;
-        const slideY = (1 - reveal) * 20;
-
-        ctx.save();
-        ctx.globalAlpha = opacity;
-        ctx.translate(0, slideY);
-
-        if (word.highlighted) {
-          ctx.fillStyle = palette.highlightBg;
-          ctx.globalAlpha = reveal * exitFade;
-          drawRoundedRectPath(
-            ctx,
-            word.x - bandPadX,
-            word.y - bandHeight / 2 + fontSize * 0.02,
-            word.width + bandPadX * 2,
-            bandHeight,
-            bandRadius
-          );
-          ctx.fill();
-          ctx.globalAlpha = opacity;
-        }
-
-        ctx.font = `${word.highlighted ? 700 : 500} ${fontSize}px ${fontFamily}`;
-        ctx.fillStyle = word.highlighted ? palette.highlightText : palette.text;
-        ctx.fillText(word.text, word.x, word.y);
-        ctx.restore();
-      }
     }
   } else if (cues.length === 0) {
-    // Minimal clean canvas prompt when no valid cues exist
     ctx.save();
     ctx.font = `500 38px ${fontFamily}`;
     ctx.fillStyle = palette.muted;
@@ -442,13 +509,26 @@ export function drawReelFrame({
     ctx.restore();
   }
 
-  // Audio-reactive microphone & symmetrical waveform graphic
+  if (mediaElement && draft.mediaPlacement === 'overlay') {
+    drawMediaLayerToCanvas(ctx, mediaElement, REEL_WIDTH, REEL_HEIGHT, draft, draft.surface, false);
+    if (logoElement && logoPrefs.visible) {
+      drawTopRightLogo(
+        ctx,
+        logoElement,
+        { ...logoPrefs, padding: Math.max(logoPrefs.padding, 118) },
+        REEL_WIDTH,
+        1620
+      );
+    }
+  }
+
   if (draft.showMicGraphic) {
     drawMicrophoneGraphic(
       ctx,
       REEL_WIDTH / 2,
       REEL_HEIGHT * 0.77,
       palette,
+      highlightColor,
       frequencyData,
       audioLevel,
       isPlaying,
