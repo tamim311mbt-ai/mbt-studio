@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RotateCcw, Settings, X } from 'lucide-react';
+import { Download, Loader2, RotateCcw, Settings, X } from 'lucide-react';
 import { ApiKeySettingsModal } from './components/ApiKeySettingsModal';
 import { CardStudio } from './components/CardStudio';
 import { ReelStudio } from './components/ReelStudio';
@@ -35,6 +35,12 @@ import {
 const SAVE_DEBOUNCE_MS = 350;
 const ACTIVITY_THROTTLE_MS = 5000;
 const EXPIRY_CHECK_INTERVAL_MS = 10_000;
+
+export interface ExportControlState {
+  label: string;
+  busy: boolean;
+  disabled: boolean;
+}
 
 function readInitialState(): {
   card: CardDraft;
@@ -81,16 +87,35 @@ export default function App() {
   const [savedApiKey, setSavedApiKey] = useState<string>(() => loadGeminiApiKey());
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [resetToken, setResetToken] = useState(0);
+  const [draftStatus, setDraftStatus] = useState<'saved' | 'saving'>('saved');
   const [cleanupNotice, setCleanupNotice] = useState<string | null>(
     initialRef.current.didAutoReset
       ? 'Workspace cleared after 15 minutes of inactivity.'
       : null
   );
+  const [exportState, setExportState] = useState<ExportControlState>({
+    label: 'Export',
+    busy: false,
+    disabled: false,
+  });
 
+  const exportHandlerRef = useRef<(() => void | Promise<void>) | null>(null);
   const cardSaveTimerRef = useRef<number | null>(null);
   const videoSaveTimerRef = useRef<number | null>(null);
   const logoSaveTimerRef = useRef<number | null>(null);
   const lastTouchRef = useRef<number>(Date.now());
+
+  const handleRegisterExport = useCallback((fn: (() => void | Promise<void>) | null) => {
+    exportHandlerRef.current = fn;
+  }, []);
+
+  const handleExportStateChange = useCallback((next: ExportControlState) => {
+    setExportState((prev) =>
+      prev.label === next.label && prev.busy === next.busy && prev.disabled === next.disabled
+        ? prev
+        : next
+    );
+  }, []);
 
   const cancelPendingSaves = useCallback(() => {
     if (cardSaveTimerRef.current !== null) {
@@ -108,6 +133,7 @@ export default function App() {
   }, []);
 
   const handleUpdateLogoPrefs = useCallback((patch: Partial<LogoPrefs>) => {
+    setDraftStatus('saving');
     setLogoPrefs((prev) => {
       const next = { ...prev, ...patch };
       if (logoSaveTimerRef.current !== null) {
@@ -116,6 +142,7 @@ export default function App() {
       logoSaveTimerRef.current = window.setTimeout(() => {
         saveLogoPrefs(next);
         logoSaveTimerRef.current = null;
+        setDraftStatus('saved');
       }, SAVE_DEBOUNCE_MS);
       return next;
     });
@@ -146,6 +173,7 @@ export default function App() {
     setCardDraft({ ...DEFAULT_CARD_DRAFT });
     setVideoDraft({ ...DEFAULT_VIDEO_DRAFT });
     setLogoPrefs({ ...DEFAULT_LOGO_PREFS });
+    setDraftStatus('saved');
     setResetToken((prev) => prev + 1);
     setCleanupNotice('Workspace cleared after 15 minutes of inactivity.');
   }, [cancelPendingSaves]);
@@ -162,23 +190,27 @@ export default function App() {
 
   const handleCardDraftChange = useCallback((next: CardDraft) => {
     setCardDraft(next);
+    setDraftStatus('saving');
     if (cardSaveTimerRef.current !== null) {
       window.clearTimeout(cardSaveTimerRef.current);
     }
     cardSaveTimerRef.current = window.setTimeout(() => {
       saveCardDraft(next);
       cardSaveTimerRef.current = null;
+      setDraftStatus('saved');
     }, SAVE_DEBOUNCE_MS);
   }, []);
 
   const handleVideoDraftChange = useCallback((next: VideoDraft) => {
     setVideoDraft(next);
+    setDraftStatus('saving');
     if (videoSaveTimerRef.current !== null) {
       window.clearTimeout(videoSaveTimerRef.current);
     }
     videoSaveTimerRef.current = window.setTimeout(() => {
       saveVideoDraft(next);
       videoSaveTimerRef.current = null;
+      setDraftStatus('saved');
     }, SAVE_DEBOUNCE_MS);
   }, []);
 
@@ -206,6 +238,7 @@ export default function App() {
       }
       setVideoDraft({ ...DEFAULT_VIDEO_DRAFT });
     }
+    setDraftStatus('saved');
     setResetToken((prev) => prev + 1);
     setCleanupNotice(`Reset ${mode === 'card' ? 'Card 1:1' : 'Reel 9:16'} draft.`);
   }, [mode]);
@@ -281,101 +314,123 @@ export default function App() {
   }, []);
 
   return (
-    <div className="min-h-dvh w-full bg-[#FEFCE8] text-[#1F2937] flex flex-col animate-studio-in">
-      <header className="sticky top-0 z-30 h-16 bg-[#FFFBEB]/95 backdrop-blur-sm border-b border-[#FDE047]">
-        <div className="h-full max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-6">
-          <div className="flex items-center gap-2.5 shrink-0">
-            {logo.logoAsset && logoPrefs.visible && (
-              <img
-                src={logo.logoAsset.activeUrl}
-                alt="MBT Studio logo"
-                className="w-7 h-7 object-contain rounded"
-              />
-            )}
-            <span className="text-[18px] font-bold tracking-tight text-[#1F2937] whitespace-nowrap">
-              MBT Studio
+    <div className="h-dvh w-full overflow-hidden bg-[#FEFCE8] text-[#1F2937] flex flex-col animate-studio-in">
+      {/* Sticky Pro Editor Top Bar */}
+      <header className="shrink-0 z-30 h-14 bg-[#FFFBEB]/95 backdrop-blur-sm border-b border-[#FDE047] px-3 sm:px-5 flex items-center justify-between gap-3">
+        {/* Left: Brand */}
+        <div className="flex items-center gap-2 shrink-0 min-w-0">
+          {logo.logoAsset && logoPrefs.visible && (
+            <img
+              src={logo.logoAsset.activeUrl}
+              alt="MBT Studio logo"
+              className="w-6 h-6 object-contain rounded shrink-0"
+            />
+          )}
+          <span className="text-[15px] sm:text-[17px] font-bold tracking-tight text-[#1F2937] whitespace-nowrap">
+            MBT Studio
+          </span>
+        </div>
+
+        {/* Center: Instant Card / Reel Toggle */}
+        <nav
+          aria-label="Studio mode"
+          className="flex items-center gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047] shrink-0"
+        >
+          <button
+            type="button"
+            onClick={() => setMode('card')}
+            className={`h-7 sm:h-8 px-3 sm:px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] ${
+              mode === 'card'
+                ? 'bg-[#1F2937] text-[#FEFCE8]'
+                : 'text-[#4B5563] hover:text-[#1F2937]'
+            }`}
+          >
+            Card
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('video')}
+            className={`h-7 sm:h-8 px-3 sm:px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] ${
+              mode === 'video'
+                ? 'bg-[#1F2937] text-[#FEFCE8]'
+                : 'text-[#4B5563] hover:text-[#1F2937]'
+            }`}
+          >
+            Reel
+          </button>
+        </nav>
+
+        {/* Right: Quiet API + Draft Status + Primary Export */}
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="hidden xl:flex items-center gap-2 text-xs text-[#4B5563] whitespace-nowrap">
+            <span className="tabular-nums">
+              {draftStatus === 'saving' ? 'Saving…' : 'Saved'}
             </span>
+            <span aria-hidden="true" className="text-[#D97706]">·</span>
+            <span>{savedApiKey ? 'API Ready' : 'No API Key'}</span>
           </div>
 
-          <nav aria-label="Studio mode" className="flex items-center gap-6 h-full">
-            <button
-              type="button"
-              onClick={() => setMode('card')}
-              className={`h-full relative text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EAB308] rounded-sm ${
-                mode === 'card'
-                  ? 'text-[#1F2937]'
-                  : 'text-[#6B7280] hover:text-[#1F2937]'
-              }`}
-            >
-              Card 1:1
-              {mode === 'card' && (
-                <span className="absolute bottom-0 inset-x-0 h-[3px] bg-[#1F2937] rounded-t-full" />
-              )}
-            </button>
+          <button
+            type="button"
+            onClick={() => setShowSettingsModal(true)}
+            aria-label="API Key Settings"
+            title={savedApiKey ? 'API Key Connected (click to manage)' : 'Connect Gemini API Key'}
+            className={`h-9 px-2.5 sm:px-3 rounded-lg border inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] ${
+              savedApiKey
+                ? 'border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] hover:bg-[#FEF08A]'
+                : 'border-[#B45309] bg-[#B45309]/10 text-[#92400E] hover:bg-[#B45309]/20'
+            }`}
+          >
+            <Settings className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden md:inline">{savedApiKey ? 'API' : 'Connect API'}</span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => setMode('video')}
-              className={`h-full relative text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EAB308] rounded-sm ${
-                mode === 'video'
-                  ? 'text-[#1F2937]'
-                  : 'text-[#6B7280] hover:text-[#1F2937]'
-              }`}
-            >
-              Reel 9:16
-              {mode === 'video' && (
-                <span className="absolute bottom-0 inset-x-0 h-[3px] bg-[#1F2937] rounded-t-full" />
-              )}
-            </button>
-          </nav>
+          <button
+            type="button"
+            onClick={handleResetActiveDraft}
+            aria-label="Clear active draft"
+            title={`Reset ${mode === 'card' ? 'Card 1:1' : 'Reel 9:16'} draft`}
+            className="h-9 w-9 rounded-lg border border-[#FDE047] bg-white/90 text-[#4B5563] inline-flex items-center justify-center transition-colors hover:border-[#EAB308] hover:bg-[#FEF9C3] hover:text-[#1F2937] cursor-pointer shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowSettingsModal(true)}
-              aria-label="API Key Settings"
-              title="API Key Settings"
-              className={`h-9 w-9 rounded-lg border inline-flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] cursor-pointer shrink-0 ${
-                savedApiKey
-                  ? 'border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] hover:bg-[#FEF08A]'
-                  : 'border-[#B45309] bg-[#B45309]/10 text-[#92400E] hover:bg-[#B45309]/20'
-              }`}
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={handleResetActiveDraft}
-              className="h-9 px-3.5 rounded-lg border border-[#EAB308] bg-[#FEF9C3] text-xs font-medium text-[#1F2937] inline-flex items-center gap-1.5 transition-colors hover:bg-[#FEF08A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Clear Draft</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => void exportHandlerRef.current?.()}
+            disabled={exportState.disabled}
+            className="h-9 px-3 sm:px-4 rounded-lg bg-[#1F2937] hover:bg-[#374151] disabled:opacity-55 disabled:cursor-not-allowed text-[#FEFCE8] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EAB308]"
+          >
+            {exportState.busy ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#FDE047] shrink-0" />
+            ) : (
+              <Download className="w-3.5 h-3.5 text-[#FDE047] shrink-0" />
+            )}
+            <span>{exportState.label}</span>
+          </button>
         </div>
       </header>
 
+      {/* Optional Slim Notice Bar */}
       {cleanupNotice && (
-        <div className="w-full max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-8 pt-4">
-          <div
-            role="status"
-            className="flex items-center justify-between gap-3 rounded-xl border border-[#EAB308] bg-[#FEF9C3] px-4 py-2.5 text-xs font-medium text-[#713F12]"
+        <div
+          role="status"
+          className="shrink-0 flex items-center justify-between gap-3 border-b border-[#EAB308]/70 bg-[#FEF9C3] px-4 py-1.5 text-xs font-medium text-[#713F12]"
+        >
+          <span className="truncate">{cleanupNotice}</span>
+          <button
+            type="button"
+            onClick={() => setCleanupNotice(null)}
+            aria-label="Dismiss notice"
+            className="p-0.5 text-[#713F12] hover:text-[#1F2937] cursor-pointer shrink-0"
           >
-            <span>{cleanupNotice}</span>
-            <button
-              type="button"
-              onClick={() => setCleanupNotice(null)}
-              aria-label="Dismiss notice"
-              className="p-0.5 text-[#713F12] hover:text-[#1F2937] cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
-      <main className="flex-1">
+      {/* Locked-Height Studio Workspace (Internal Scrolling Only) */}
+      <main className="flex-1 min-h-0 overflow-hidden">
         {mode === 'card' ? (
           <CardStudio
             draft={cardDraft}
@@ -394,6 +449,8 @@ export default function App() {
             onRemoveLogo={logo.clearLogo}
             onRemoveLogoBackground={() => void logo.removeLogoBackground()}
             onRestoreOriginalLogo={() => void logo.restoreOriginalLogo()}
+            onRegisterExport={handleRegisterExport}
+            onExportStateChange={handleExportStateChange}
           />
         ) : (
           <ReelStudio
@@ -414,6 +471,8 @@ export default function App() {
             onRestoreOriginalLogo={() => void logo.restoreOriginalLogo()}
             savedApiKey={savedApiKey}
             onOpenSettings={() => setShowSettingsModal(true)}
+            onRegisterExport={handleRegisterExport}
+            onExportStateChange={handleExportStateChange}
           />
         )}
       </main>

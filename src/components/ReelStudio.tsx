@@ -27,6 +27,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import type { ExportControlState } from '../App';
 import { SAMPLE_BENGALI_SCRIPTS } from '../data/sampleScripts';
 import { useCanvasMediaGestures } from '../hooks/useCanvasMediaGestures';
 import type { ActiveLogoAsset } from '../hooks/useLogoAsset';
@@ -58,10 +59,12 @@ import {
 } from '../utils/standaloneGemini';
 import { formatTimeShort, parseSubtitles } from '../utils/subtitleParser';
 import { stripHighlightMarkers } from '../utils/textParser';
+import { ExportProgressModal, type ExportModalPhase } from './ExportProgressModal';
 import { HighlightColorPicker } from './HighlightColorPicker';
 import { HighlightWordBar } from './HighlightWordBar';
 import { LogoSetupPanel } from './LogoSetupPanel';
 import { MediaLayerPanel } from './MediaLayerPanel';
+import { MobileDrawerBar, type MobileTabId } from './MobileDrawerBar';
 
 const WORDS_PER_CHUNK_OPTIONS: Array<{ value: WordsPerChunk; label: string }> = [
   { value: 'auto', label: 'Auto' },
@@ -72,6 +75,14 @@ const WORDS_PER_CHUNK_OPTIONS: Array<{ value: WordsPerChunk; label: string }> = 
   { value: 5, label: '5' },
   { value: 6, label: '6' },
 ];
+
+const REEL_DRAWER_TITLES: Record<MobileTabId, string> = {
+  script: 'Script & Generate',
+  voice: 'Voiceover & Cues',
+  highlight: 'Highlights',
+  motion: 'Timing & Motion',
+  media: 'Logo & Media',
+};
 
 interface ReelStudioProps {
   draft: VideoDraft;
@@ -91,6 +102,8 @@ interface ReelStudioProps {
   onRestoreOriginalLogo: () => void;
   savedApiKey: string;
   onOpenSettings: () => void;
+  onRegisterExport: (fn: (() => void | Promise<void>) | null) => void;
+  onExportStateChange: (state: ExportControlState) => void;
 }
 
 interface AudioGraph {
@@ -157,6 +170,8 @@ export function ReelStudio({
   onRestoreOriginalLogo,
   savedApiKey,
   onOpenSettings,
+  onRegisterExport,
+  onExportStateChange,
 }: ReelStudioProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -190,6 +205,11 @@ export function ReelStudio({
 
   const [isRecording, setIsRecording] = useState(false);
   const [recordingProgress, setRecordingProgress] = useState(0);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportPhase, setExportPhase] = useState<ExportModalPhase>('exporting');
+  const [exportStatusLabel, setExportStatusLabel] = useState('অডিও ও ফ্রেম সিঙ্ক হচ্ছে...');
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportedFileName, setExportedFileName] = useState<string | null>(null);
   const [isCanvasDropActive, setIsCanvasDropActive] = useState(false);
   const [exportedVideo, setExportedVideo] = useState<{
     blob: Blob;
@@ -199,6 +219,7 @@ export function ReelStudio({
   } | null>(null);
 
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [mobileTab, setMobileTab] = useState<MobileTabId | null>(null);
 
   useEffect(() => {
     draftRef.current = draft;
@@ -361,6 +382,10 @@ export function ReelStudio({
     setGenerationError(null);
     setIsRecording(false);
     setRecordingProgress(0);
+    setExportModalOpen(false);
+    setExportPhase('exporting');
+    setExportError(null);
+    setExportedFileName(null);
   }, [resetToken, clearGeneratedAudio]);
 
   // Keep Object URLs in refs for guaranteed revocation on unmount
@@ -542,7 +567,11 @@ export function ReelStudio({
         lastUiUpdateMs = nowMs;
         setCurrentTime(rawTime);
         if (curRecording && curDuration > 0) {
-          setRecordingProgress(Math.min(100, (rawTime / curDuration) * 100));
+          const pct = Math.min(98, (rawTime / curDuration) * 100);
+          setRecordingProgress(pct);
+          setExportStatusLabel(
+            pct < 12 ? 'অডিও ও ফ্রেম সিঙ্ক হচ্ছে...' : 'রিল রেন্ডার হচ্ছে...'
+          );
         }
       }
 
@@ -618,7 +647,6 @@ export function ReelStudio({
         return null;
       });
 
-      // Feed generated SRT cues straight into the Reel renderer with optional smart auto-highlight
       const nextSubtitleText = draftRef.current.autoHighlightOnUpload
         ? runAutoHighlight(result.srt, { isSubtitleMode: true }).text
         : result.srt;
@@ -742,18 +770,6 @@ export function ReelStudio({
     }
   };
 
-  const handleRestart = () => {
-    if (isRecording) return;
-    if (audioUrl && audioRef.current) {
-      audioRef.current.currentTime = 0;
-      setCurrentTime(0);
-    } else {
-      virtualElapsedRef.current = 0;
-      virtualStartMsRef.current = performance.now();
-      setCurrentTime(0);
-    }
-  };
-
   const handleSeek = (nextSec: number) => {
     if (isRecording) return;
     const clamped = Math.max(0, Math.min(totalDuration, nextSec));
@@ -773,13 +789,24 @@ export function ReelStudio({
     handleSeek(ratio * totalDuration);
   };
 
-  const handleStartRecording = async () => {
+  const handleStartRecording = useCallback(async () => {
     if (isRecording || !canvasRef.current) return;
 
     if (typeof MediaRecorder === 'undefined') {
+      setExportModalOpen(true);
+      setExportPhase('error');
+      setExportStatusLabel('এক্সপোর্ট ব্যর্থ হয়েছে');
+      setExportError('এই ব্রাউজারে ভিডিও রেকর্ডিং সমর্থিত নয়।');
       showFeedback('Recording unsupported in this browser');
       return;
     }
+
+    setExportModalOpen(true);
+    setExportPhase('exporting');
+    setExportError(null);
+    setExportedFileName(null);
+    setRecordingProgress(4);
+    setExportStatusLabel('অডিও ও ফ্রেম সিঙ্ক হচ্ছে...');
 
     await waitForFontsReady();
 
@@ -819,6 +846,9 @@ export function ReelStudio({
           })
         : new MediaRecorder(combinedStream);
     } catch {
+      setExportPhase('error');
+      setExportStatusLabel('এক্সপোর্ট ব্যর্থ হয়েছে');
+      setExportError('ভিডিও রেকর্ডার চালু করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
       showFeedback('Could not start video recorder');
       return;
     }
@@ -834,19 +864,30 @@ export function ReelStudio({
     recorder.onstop = () => {
       if (isCancelledRef.current) {
         recordedChunksRef.current = [];
+        setExportModalOpen(false);
+        setRecordingProgress(0);
         return;
       }
+
+      setExportStatusLabel('ভিডিও ফাইল তৈরি হচ্ছে...');
+      setRecordingProgress(99);
 
       const finalMime = recorder.mimeType || recordingMimeRef.current || 'video/webm';
       const blob = new Blob(recordedChunksRef.current, { type: finalMime });
       const extension = mimeToExtension(finalMime);
       const url = URL.createObjectURL(blob);
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      const fileName = `mbt-reel-${stamp}.${extension}`;
 
       setExportedVideo((prev) => {
         if (prev) URL.revokeObjectURL(prev.url);
         return { blob, url, mimeType: finalMime, extension };
       });
+      setExportedFileName(fileName);
       setRecordingProgress(100);
+      setExportPhase('done');
+      setExportStatusLabel('ডাউনলোড সম্পন্ন হয়েছে ✓');
+      downloadBlob(blob, fileName);
       showFeedback(`Reel ready (${extension.toUpperCase()})`);
     };
 
@@ -855,7 +896,7 @@ export function ReelStudio({
       return null;
     });
 
-    setRecordingProgress(0);
+    setRecordingProgress(6);
     setIsRecording(true);
     recorder.start(250);
 
@@ -868,6 +909,10 @@ export function ReelStudio({
       } catch {
         isCancelledRef.current = true;
         finishRecording(true);
+        setExportModalOpen(true);
+        setExportPhase('error');
+        setExportStatusLabel('এক্সপোর্ট ব্যর্থ হয়েছে');
+        setExportError('রেকর্ডিংয়ের জন্য অডিও প্লে করা যায়নি। আবার চেষ্টা করুন।');
         showFeedback('Unable to play audio for recording');
       }
     } else {
@@ -876,28 +921,31 @@ export function ReelStudio({
       setCurrentTime(0);
       setIsPlaying(true);
     }
-  };
+  }, [audioUrl, ensureAudioGraph, finishRecording, isRecording, media.mediaElement, showFeedback]);
 
-  const handleCancelRecording = () => {
+  const handleCancelRecording = useCallback(() => {
     isCancelledRef.current = true;
     finishRecording(true);
     setRecordingProgress(0);
+    setExportModalOpen(false);
     showFeedback('Recording cancelled');
-  };
+  }, [finishRecording, showFeedback]);
 
-  const handleDownloadVideo = () => {
+  const handleDownloadVideo = useCallback(() => {
     if (!exportedVideo) return;
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-    downloadBlob(exportedVideo.blob, `mbt-reel-${stamp}.${exportedVideo.extension}`);
+    const fileName = exportedFileName ?? `mbt-reel-${stamp}.${exportedVideo.extension}`;
+    downloadBlob(exportedVideo.blob, fileName);
     showFeedback(`Saved ${exportedVideo.extension.toUpperCase()} video`);
-  };
+  }, [exportedFileName, exportedVideo, showFeedback]);
 
-  const handleShareVideo = async () => {
+  const handleShareVideo = useCallback(async () => {
     if (!exportedVideo) return;
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    const fileName = exportedFileName ?? `mbt-reel-${stamp}.${exportedVideo.extension}`;
     const outcome = await shareOrDownloadBlob(
       exportedVideo.blob,
-      `mbt-reel-${stamp}.${exportedVideo.extension}`,
+      fileName,
       exportedVideo.mimeType
     );
     if (outcome === 'shared') {
@@ -905,15 +953,588 @@ export function ReelStudio({
     } else if (outcome === 'downloaded') {
       showFeedback(`Downloaded ${exportedVideo.extension.toUpperCase()} video`);
     }
-  };
+  }, [exportedFileName, exportedVideo, showFeedback]);
+
+  // Wire top-bar primary Export button directly to Reel Video export (locked during active recording)
+  useEffect(() => {
+    onRegisterExport(isRecording ? null : handleStartRecording);
+    return () => onRegisterExport(null);
+  }, [handleStartRecording, isRecording, onRegisterExport]);
+
+  useEffect(() => {
+    onExportStateChange({
+      label: isRecording ? `Exporting · ${Math.round(recordingProgress)}%` : 'Export Reel',
+      busy: isRecording,
+      disabled: isGenerating || isRecording,
+    });
+  }, [isGenerating, isRecording, onExportStateChange, recordingProgress]);
 
   const fontFamily =
     draft.font === 'ador'
       ? '"Ador Noirrit Custom", "Ador Noirrit", "Li Ador Noirrit", "Anek Bangla", "Hind Siliguri", sans-serif'
       : '"Hind Siliguri", "Anek Bangla", sans-serif';
 
+  // Modular Panel Sections (shared cleanly between Desktop docks and Mobile drawers)
+  const scriptSection = (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <label htmlFor="reel-script-text" className="text-sm font-semibold text-[#1F2937]">
+          Narration Script
+        </label>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleCycleSample}
+            className="h-7 px-2.5 rounded-lg border border-[#EAB308] bg-white text-[11px] font-medium text-[#1F2937] hover:bg-[#FEF9C3] cursor-pointer whitespace-nowrap"
+          >
+            Sample
+          </button>
+          <button
+            type="button"
+            onClick={() => updateField('scriptText', '')}
+            aria-label="Clear script"
+            className="h-7 w-7 rounded-lg border border-[#FDE047] bg-white text-[#4B5563] inline-flex items-center justify-center hover:border-red-300 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <textarea
+        id="reel-script-text"
+        value={draft.scriptText}
+        onChange={(e) => updateField('scriptText', e.target.value)}
+        rows={7}
+        placeholder="এখানে আপনার বাংলা বা মিশ্র স্ক্রিপ্ট লিখুন বা পেস্ট করুন..."
+        style={{ fontFamily }}
+        className="w-full rounded-xl border border-[#FDE047] bg-white px-3.5 py-2.5 text-[14px] leading-relaxed text-[#1F2937] placeholder:text-slate-400 focus:outline-none focus:border-[#EAB308] focus:ring-2 focus:ring-[#EAB308]/30 resize-y"
+      />
+
+      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-[#4B5563] font-mono tabular-nums">
+        <span>
+          {scriptMetrics.words}w · ~{formatShortClock(scriptMetrics.estSec * 1000)}
+          {scriptMetrics.parts > 1 ? ` · ${scriptMetrics.parts} parts` : ''}
+        </span>
+        <span>{savedApiKey ? 'API Connected' : 'No API Key'}</span>
+      </div>
+
+      {!savedApiKey && !generationError && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-[#EAB308] bg-[#FFFBEB] px-3 py-2 text-xs text-[#713F12]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <KeyRound className="w-3.5 h-3.5 text-[#B45309] shrink-0" />
+            <span className="truncate">Connect Gemini API key</span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="h-7 px-2.5 rounded-lg bg-[#1F2937] hover:bg-[#374151] text-[#FEFCE8] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Settings
+          </button>
+        </div>
+      )}
+
+      {generationError && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800"
+        >
+          <div className="flex items-start gap-1.5 min-w-0">
+            <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0 mt-0.5" />
+            <span className="break-words">{generationError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setGenerationError(null)}
+            aria-label="Dismiss error"
+            className="text-red-600 hover:text-red-800 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={() => void handleGenerateVoiceover()}
+        disabled={isGenerating || isRecording}
+        className="w-full min-h-10 py-2 px-4 rounded-xl bg-[#1F2937] hover:bg-[#374151] disabled:opacity-60 disabled:cursor-not-allowed text-[#FEFCE8] text-xs font-semibold inline-flex items-center justify-center gap-2 text-center leading-snug transition-colors cursor-pointer"
+      >
+        {isGenerating ? (
+          <>
+            <Loader2 className="w-4 h-4 animate-spin text-[#FDE047] shrink-0" />
+            <span>{generationProgress}</span>
+          </>
+        ) : (
+          <>
+            <Volume2 className="w-4 h-4 text-[#FDE047] shrink-0" />
+            <span>Generate Voice &amp; Captions</span>
+          </>
+        )}
+      </button>
+    </div>
+  );
+
+  const voiceAndCuesSection = (
+    <div className="space-y-4">
+      {voiceResult && audioUrl ? (
+        <div className="space-y-3 rounded-xl border border-[#FDE047] bg-white/80 p-3">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-[#1F2937] tabular-nums">
+              Voiceover · {formatShortClock(voiceResult.durationMs)}
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => void handleDownloadMp3()}
+                disabled={isEncodingMp3}
+                className="h-7 px-2 rounded-lg border border-[#EAB308] bg-white hover:bg-[#FEF9C3] text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                {isEncodingMp3 ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Download className="w-3 h-3 text-[#854D0E]" />
+                )}
+                <span>MP3</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadSrt}
+                className="h-7 px-2 rounded-lg border border-[#EAB308] bg-white hover:bg-[#FEF9C3] text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <FileText className="w-3 h-3 text-[#854D0E]" />
+                <span>SRT</span>
+              </button>
+              <button
+                type="button"
+                onClick={clearGeneratedAudio}
+                aria-label="Clear generated audio"
+                className="h-7 w-7 rounded-lg border border-[#FDE047] bg-white text-[#4B5563] inline-flex items-center justify-center hover:border-red-300 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            ref={waveformRef}
+            onClick={handleWaveformClick}
+            role="presentation"
+            className="h-10 flex items-center gap-[2px] cursor-pointer select-none"
+          >
+            {voiceResult.waveformPeaks.map((peak, idx) => {
+              const barPos = idx / voiceResult.waveformPeaks.length;
+              const played = barPos <= progressRatio;
+              return (
+                <div
+                  key={idx}
+                  className={`flex-1 rounded-full transition-colors duration-75 ${
+                    played ? 'bg-[#854D0E]' : 'bg-[#FDE047]'
+                  }`}
+                  style={{ height: `${Math.max(14, Math.round(peak * 100))}%` }}
+                />
+              );
+            })}
+          </div>
+
+          <div className="space-y-1 pt-2 border-t border-[#FDE047]/70">
+            <div className="flex items-center justify-between text-xs">
+              <label htmlFor="reel-bass-boost" className="font-medium text-[#1F2937]">
+                Bass Boost (120 Hz)
+              </label>
+              <div className="flex items-center gap-2">
+                {draft.bassBoostDb > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => updateField('bassBoostDb', 0)}
+                    className="text-[11px] font-medium text-[#854D0E] hover:text-[#713F12] cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
+                <span className="font-mono text-[#713F12] tabular-nums">
+                  +{draft.bassBoostDb.toFixed(1)} dB
+                </span>
+              </div>
+            </div>
+            <input
+              id="reel-bass-boost"
+              type="range"
+              min={0}
+              max={12}
+              step={0.5}
+              value={draft.bassBoostDb}
+              onChange={(e) => updateField('bassBoostDb', Number(e.target.value))}
+              className="studio-slider"
+            />
+          </div>
+        </div>
+      ) : (
+        <p className="text-xs text-[#713F12]/80">
+          Generate a voiceover from your script to unlock waveform scrubbing, MP3/SRT download, and
+          120 Hz bass boost.
+        </p>
+      )}
+
+      {bursts.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs text-[#4B5563]">
+            <span className="font-semibold text-[#1F2937]">
+              {draft.wordsPerChunk === 'auto' ? 'Timed Cues' : 'Word Bursts'}
+            </span>
+            <span className="tabular-nums">
+              {bursts.length} items
+              {skippedPunctuationCount > 0 ? ` · ${skippedPunctuationCount} skipped` : ''}
+            </span>
+          </div>
+          <div className="divide-y divide-[#FDE047]/70 border-t border-b border-[#FDE047] max-h-[240px] overflow-y-auto">
+            {bursts.map((burst) => {
+              const active = activeBurst?.id === burst.id;
+              return (
+                <button
+                  key={burst.id}
+                  type="button"
+                  onClick={() => {
+                    const safeOffset = Math.min(0.015, (burst.endSec - burst.startSec) * 0.2);
+                    handleSeek(Math.max(0, burst.startSec - draft.syncOffsetMs / 1000 + safeOffset));
+                  }}
+                  className={`w-full py-2 px-1.5 text-left flex items-baseline justify-between gap-2 transition-colors cursor-pointer ${
+                    active ? 'bg-[#FEF08A]/80' : 'hover:bg-[#FEF9C3]'
+                  }`}
+                >
+                  <span className="font-mono text-[11px] text-[#713F12] tabular-nums shrink-0">
+                    {formatTimeShort(burst.startSec)}
+                  </span>
+                  <span
+                    className={`flex-1 text-xs truncate ${
+                      active ? 'text-[#1F2937] font-semibold' : 'text-[#4B5563]'
+                    }`}
+                  >
+                    {burst.text}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  const highlightSection = (
+    <div className="space-y-4">
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="inline-flex items-center gap-1.5 text-xs text-[#4B5563] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={draft.autoHighlightOnUpload}
+              onChange={(e) => updateField('autoHighlightOnUpload', e.target.checked)}
+              className="w-3.5 h-3.5 accent-[#1F2937] rounded cursor-pointer"
+            />
+            <span>Auto-Highlight</span>
+          </label>
+          <button
+            type="button"
+            onClick={handleReAutoHighlight}
+            disabled={!draft.subtitleText.trim()}
+            className="h-7 px-2.5 rounded-lg border border-[#EAB308] bg-white text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1.5 hover:bg-[#FEF9C3] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Wand2 className="w-3 h-3 text-[#854D0E]" />
+            <span>Re-Auto</span>
+          </button>
+        </div>
+
+        <HighlightWordBar
+          text={draft.subtitleText}
+          onChangeText={(nextText) => updateField('subtitleText', nextText)}
+          highlightColor={draft.highlightColor}
+          font={draft.font}
+          isSubtitleMode
+        />
+      </div>
+
+      <HighlightColorPicker
+        value={draft.highlightColor}
+        onChange={(hex) => updateField('highlightColor', hex)}
+      />
+    </div>
+  );
+
+  const motionAndTimingSection = (
+    <div className="space-y-4">
+      {/* Audio-Text Sync Offset */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor="sync-offset-number" className="text-xs font-semibold text-[#1F2937]">
+            Sync Offset
+          </label>
+          <div className="flex items-center gap-1.5">
+            <input
+              id="sync-offset-number"
+              type="number"
+              min={-5000}
+              max={5000}
+              step={50}
+              value={draft.syncOffsetMs}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                if (Number.isFinite(next)) {
+                  updateField('syncOffsetMs', Math.max(-5000, Math.min(5000, next)));
+                }
+              }}
+              className="w-20 h-7 px-2 rounded-lg border border-[#FDE047] bg-white text-right font-mono text-xs text-[#1F2937] tabular-nums focus:outline-none focus:border-[#EAB308]"
+            />
+            <span className="text-[11px] font-mono text-[#4B5563]">ms</span>
+            {draft.syncOffsetMs !== 0 && (
+              <button
+                type="button"
+                onClick={() => updateField('syncOffsetMs', 0)}
+                className="text-[11px] text-[#854D0E] hover:text-[#713F12] font-medium cursor-pointer"
+              >
+                Zero
+              </button>
+            )}
+          </div>
+        </div>
+        <input
+          type="range"
+          min={-5000}
+          max={5000}
+          step={50}
+          value={draft.syncOffsetMs}
+          onChange={(e) => updateField('syncOffsetMs', Number(e.target.value))}
+          aria-label="Audio-text sync offset slider"
+          className="studio-slider"
+        />
+        <div className="flex items-center justify-between text-[10px] font-mono text-[#713F12]/80 tabular-nums">
+          <span>-5000 ms</span>
+          <span>0</span>
+          <span>+5000 ms</span>
+        </div>
+      </div>
+
+      {/* Words on Screen */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-[#1F2937]">Words on Screen</span>
+          <span className="text-[11px] font-mono text-[#713F12] tabular-nums">
+            {bursts.length} bursts
+          </span>
+        </div>
+        <div className="grid grid-cols-7 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
+          {WORDS_PER_CHUNK_OPTIONS.map((opt) => {
+            const active = draft.wordsPerChunk === opt.value;
+            return (
+              <button
+                key={String(opt.value)}
+                type="button"
+                onClick={() => updateField('wordsPerChunk', opt.value)}
+                className={`h-8 rounded-lg text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap tabular-nums ${
+                  active ? 'bg-[#1F2937] text-[#FEFCE8]' : 'text-[#4B5563] hover:text-[#1F2937]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Kinetic Motion */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-[#1F2937]">Kinetic Motion</span>
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-[#4B5563] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={draft.enableDriftExit}
+              onChange={(e) => updateField('enableDriftExit', e.target.checked)}
+              className="w-3.5 h-3.5 accent-[#1F2937] rounded cursor-pointer"
+            />
+            <span>Drift Exit</span>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
+          {([
+            { value: 'auto', label: 'Auto Varied' },
+            { value: 'manual', label: 'Manual Preset' },
+          ] as Array<{ value: MotionMode; label: string }>).map((opt) => {
+            const active = draft.motionMode === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => updateField('motionMode', opt.value)}
+                className={`h-8 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
+                  active ? 'bg-[#1F2937] text-[#FEFCE8]' : 'text-[#4B5563] hover:text-[#1F2937]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {draft.motionMode === 'manual' && (
+          <div className="grid grid-cols-2 gap-1.5">
+            {MOTION_PRESET_OPTIONS.map((preset) => {
+              const active = draft.motionPreset === preset.value;
+              return (
+                <button
+                  key={preset.value}
+                  type="button"
+                  onClick={() => updateField('motionPreset', preset.value as MotionPreset)}
+                  className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                    active
+                      ? 'border-[#1F2937] bg-[#1F2937] text-[#FEFCE8]'
+                      : 'border-[#FDE047] bg-white text-[#1F2937] hover:bg-[#FEF9C3]'
+                  }`}
+                >
+                  <span className="text-[11px] font-semibold block truncate">{preset.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Font, Surface, Text Size & Mic */}
+      <div className="space-y-3 pt-1 border-t border-[#FDE047]/80">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
+          {(['ador', 'hind'] as FontChoice[]).map((fontOption) => {
+            const active = draft.font === fontOption;
+            return (
+              <button
+                key={fontOption}
+                type="button"
+                onClick={() => updateField('font', fontOption)}
+                className={`h-8 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                  active ? 'bg-[#1F2937] text-[#FEFCE8]' : 'text-[#4B5563] hover:text-[#1F2937]'
+                }`}
+              >
+                {fontOption === 'ador' ? 'Ador Noirrit' : 'Hind Siliguri'}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
+          {SURFACE_OPTIONS.map((opt) => {
+            const active = draft.surface === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => updateField('surface', opt.value)}
+                className={`h-8 rounded-lg text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-all cursor-pointer whitespace-nowrap ${
+                  active ? 'bg-[#1F2937] text-[#FEFCE8]' : 'text-[#4B5563] hover:text-[#1F2937]'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="w-2.5 h-2.5 rounded-full border border-black/20 shrink-0"
+                  style={{ backgroundColor: opt.swatch }}
+                />
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-3">
+          <div className="flex-1 space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <label htmlFor="reel-font-size" className="font-medium text-[#1F2937]">
+                Text Size
+              </label>
+              <span className="font-mono text-[#4B5563] tabular-nums">{draft.fontSize} px</span>
+            </div>
+            <input
+              id="reel-font-size"
+              type="range"
+              min={38}
+              max={94}
+              step={2}
+              value={draft.fontSize}
+              onChange={(e) => updateField('fontSize', Number(e.target.value))}
+              className="studio-slider"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => updateField('showMicGraphic', !draft.showMicGraphic)}
+            className={`h-9 px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              draft.showMicGraphic
+                ? 'border-[#1F2937] bg-[#1F2937] text-[#FEFCE8]'
+                : 'border-[#FDE047] bg-white text-[#4B5563] hover:bg-[#FEF9C3]'
+            }`}
+          >
+            {draft.showMicGraphic ? (
+              <Mic className="w-3.5 h-3.5 text-[#FDE047]" />
+            ) : (
+              <MicOff className="w-3.5 h-3.5 text-[#4B5563]" />
+            )}
+            <span>Mic</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const mediaSection = (
+    <div className="space-y-5">
+      <LogoSetupPanel
+        prefs={logoPrefs}
+        asset={logoAsset}
+        isRemovingBg={isRemovingLogoBg}
+        bgProgress={logoBgProgress}
+        note={logoNote}
+        onUpdatePrefs={onUpdateLogoPrefs}
+        onSelectFile={onSelectLogoFile}
+        onRemoveLogo={onRemoveLogo}
+        onRemoveBackground={onRemoveLogoBackground}
+        onRestoreOriginal={onRestoreOriginalLogo}
+      />
+
+      <hr className="border-[#FDE047]/80" />
+
+      <MediaLayerPanel
+        prefs={draft}
+        asset={media.asset}
+        isRemovingBg={media.isRemovingBg}
+        bgProgress={media.bgProgress}
+        bgStatusNote={media.bgStatusNote}
+        onUpdatePrefs={updateMediaPrefs}
+        onSelectFile={(file) => void media.selectFile(file)}
+        onRemoveMedia={media.clearMedia}
+        onRemoveBackground={media.removeBackground}
+        onRestoreOriginal={() => void media.restoreOriginal()}
+      />
+    </div>
+  );
+
+  const renderMobileDrawerContent = () => {
+    switch (mobileTab) {
+      case 'script':
+        return scriptSection;
+      case 'voice':
+        return voiceAndCuesSection;
+      case 'highlight':
+        return highlightSection;
+      case 'motion':
+        return motionAndTimingSection;
+      case 'media':
+        return mediaSection;
+      default:
+        return null;
+    }
+  };
+
   return (
-    <section className="w-full max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
+    <section className="h-full w-full min-h-0 flex flex-col lg:grid lg:grid-cols-[minmax(300px,340px)_minmax(0,1fr)_minmax(300px,340px)] xl:grid-cols-[360px_minmax(0,1fr)_360px] overflow-hidden">
       <audio
         ref={audioRef}
         src={audioUrl ?? undefined}
@@ -932,14 +1553,21 @@ export function ReelStudio({
         className="hidden"
       />
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
-        {/* Live 9:16 Vertical Preview Column */}
-        <div className="lg:col-span-5 flex flex-col items-center lg:sticky lg:top-24">
+      {/* Desktop Left Dock: Text-Only Script, Voice Generation, Waveform & Timed Cues */}
+      <aside className="hidden lg:flex lg:flex-col min-h-0 overflow-y-auto overscroll-contain border-r border-[#FDE047] bg-[#FFFBEB]/85 p-5 space-y-5">
+        {scriptSection}
+        <hr className="border-[#FDE047]/80" />
+        {voiceAndCuesSection}
+      </aside>
+
+      {/* Center Live 9:16 Stage (Desktop Center Column & Mobile Pinned Preview) */}
+      <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-3 sm:px-5 py-2.5 lg:py-4 overflow-hidden bg-[#FEFCE8]">
+        <div className="flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden [container-type:size]">
           <div
             onDragOver={handleCanvasDragOver}
             onDragLeave={() => setIsCanvasDropActive(false)}
             onDrop={handleCanvasDrop}
-            className={`w-full max-w-[330px] aspect-[9/16] rounded-2xl overflow-hidden transition-all shadow-[0_14px_38px_-18px_rgba(133,77,14,0.3)] ${
+            className={`w-[min(100cqw,calc(100cqh*9/16))] h-[min(100cqh,calc(100cqw*16/9))] rounded-2xl overflow-hidden transition-all shadow-[0_14px_38px_-18px_rgba(133,77,14,0.3)] ${
               isCanvasDropActive
                 ? 'border-2 border-[#854D0E] ring-4 ring-[#FDE047]/60'
                 : 'border border-[#EAB308]/80'
@@ -956,751 +1584,147 @@ export function ReelStudio({
               {...gestures}
             />
           </div>
+        </div>
 
-          <div className="w-full max-w-[330px] mt-4 space-y-2.5">
-            <input
-              type="range"
-              min={0}
-              max={Math.max(0.1, totalDuration)}
-              step={0.05}
-              value={Math.min(currentTime, totalDuration)}
-              onChange={(e) => handleSeek(Number(e.target.value))}
+        {/* Compact Pinned Transport & Export Bar */}
+        <div className="shrink-0 w-full max-w-[380px] mt-2.5 space-y-1.5">
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0.1, totalDuration)}
+            step={0.05}
+            value={Math.min(currentTime, totalDuration)}
+            onChange={(e) => handleSeek(Number(e.target.value))}
+            disabled={isRecording}
+            aria-label="Seek timeline"
+            className="studio-slider"
+          />
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleTogglePlay()}
               disabled={isRecording}
-              aria-label="Seek timeline"
-              className="studio-slider"
-            />
+              className="h-9 px-3.5 rounded-xl bg-[#1F2937] text-[#FEFCE8] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#374151] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              <span>{isPlaying ? 'Pause' : 'Play'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSeek(currentTime - 5)}
+              disabled={isRecording}
+              aria-label="Rewind 5 seconds"
+              className="h-9 w-9 rounded-xl border border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] inline-flex items-center justify-center hover:bg-[#FEF08A] disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSeek(currentTime + 5)}
+              disabled={isRecording}
+              aria-label="Forward 5 seconds"
+              className="h-9 w-9 rounded-xl border border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] inline-flex items-center justify-center hover:bg-[#FEF08A] disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              <RotateCw className="w-3.5 h-3.5" />
+            </button>
 
-            <div className="flex items-center justify-between text-xs text-[#4B5563] font-mono tabular-nums">
-              <span>{formatTimeShort(currentTime)}</span>
-              <span>{formatTimeShort(totalDuration)}</span>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handleTogglePlay()}
-                disabled={isRecording}
-                className="flex-1 h-10 px-4 rounded-xl bg-[#1F2937] text-[#FEFCE8] text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors hover:bg-[#374151] disabled:opacity-50 cursor-pointer whitespace-nowrap"
-              >
-                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                <span>{isPlaying ? 'Pause' : 'Play'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSeek(currentTime - 5)}
-                disabled={isRecording}
-                aria-label="Rewind 5 seconds"
-                className="h-10 w-10 rounded-xl border border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] inline-flex items-center justify-center transition-colors hover:bg-[#FEF08A] disabled:opacity-50 cursor-pointer"
-              >
-                <RotateCcw className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSeek(currentTime + 5)}
-                disabled={isRecording}
-                aria-label="Forward 5 seconds"
-                className="h-10 w-10 rounded-xl border border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] inline-flex items-center justify-center transition-colors hover:bg-[#FEF08A] disabled:opacity-50 cursor-pointer"
-              >
-                <RotateCw className="w-4 h-4" />
-              </button>
-            </div>
+            <span className="ml-auto font-mono text-[11px] text-[#4B5563] tabular-nums whitespace-nowrap">
+              {formatTimeShort(currentTime)} / {formatTimeShort(totalDuration)}
+            </span>
 
             {!isRecording ? (
               <button
                 type="button"
                 onClick={() => void handleStartRecording()}
-                className="w-full h-11 px-4 rounded-xl bg-[#854D0E] text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors hover:bg-[#713F12] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FEFCE8] cursor-pointer whitespace-nowrap"
+                title="Export 9:16 Reel Video"
+                className="hidden sm:inline-flex h-9 px-3 rounded-xl bg-[#854D0E] hover:bg-[#713F12] text-white text-xs font-semibold items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Video className="w-4 h-4 shrink-0" />
-                <span>Export Reel Video</span>
+                <Video className="w-3.5 h-3.5" />
+                <span>Record</span>
               </button>
             ) : (
-              <div className="space-y-2 pt-1">
-                <div className="w-full h-2 rounded-full bg-[#FEF08A] overflow-hidden">
-                  <div
-                    className="h-full bg-[#854D0E] transition-[width] duration-100"
-                    style={{ width: `${recordingProgress}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[#854D0E] tabular-nums">
-                    Recording · {Math.round(recordingProgress)}%
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleCancelRecording}
-                    className="h-8 px-3 rounded-lg border border-red-300 bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1.5 hover:bg-red-100 cursor-pointer whitespace-nowrap"
-                  >
-                    <Square className="w-3 h-3 fill-current" />
-                    <span>Cancel</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {exportedVideo && !isRecording && (
-              <div className="flex items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={handleDownloadVideo}
-                  className="flex-1 h-10 px-4 rounded-xl bg-[#1F2937] text-[#FEFCE8] text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors hover:bg-[#374151] cursor-pointer whitespace-nowrap"
-                >
-                  <Download className="w-4 h-4 shrink-0" />
-                  <span>Download {exportedVideo.extension.toUpperCase()}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleShareVideo()}
-                  className="h-10 px-4 rounded-xl border border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors hover:bg-[#FEF08A] cursor-pointer whitespace-nowrap"
-                >
-                  <Share2 className="w-4 h-4 shrink-0" />
-                  <span>Share</span>
-                </button>
-              </div>
-            )}
-
-            <div className="flex items-center justify-between text-xs text-[#4B5563] pt-0.5 min-h-[18px]">
-              <span className="tabular-nums">1080 × 1920 px · 9:16</span>
-              {feedback && (
-                <span className="text-[#854D0E] font-medium truncate ml-2">{feedback}</span>
-              )}
-            </div>
-
-            {activeBurst && (
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#713F12] tabular-nums">
-                <span>
-                  Cue {activeBurst.cueIndex + 1}
-                  {activeBurst.totalChunksInCue > 1
-                    ? ` · Chunk ${activeBurst.chunkIndex + 1}/${activeBurst.totalChunksInCue}`
-                    : ''}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {activeBurst.words.length}{' '}
-                  {activeBurst.words.length === 1 ? 'word' : 'words'}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="font-medium text-[#1F2937]">
-                  {MOTION_PRESET_OPTIONS.find((o) => o.value === activeBurst.motion.preset)
-                    ?.label ?? activeBurst.motion.preset}
-                </span>
-                <span aria-hidden="true">({activeBurst.motion.direction})</span>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Controls Column (Text-Only Auto-Voiceover & Auto-Subtitle Pipeline) */}
-        <div className="lg:col-span-7 w-full space-y-6 rounded-2xl border border-[#FDE047] bg-[#FEF9C3]/55 p-5 sm:p-6">
-          {/* Script Input & Auto-Voiceover Generator */}
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <label htmlFor="reel-script-text" className="text-sm font-semibold text-[#1F2937]">
-                  Narration Script
-                </label>
-                <p className="text-xs text-[#4B5563]">
-                  Enter text to auto-generate Charon voiceover &amp; timed Bengali captions.
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={handleCycleSample}
-                  className="h-8 px-2.5 rounded-lg border border-[#EAB308] bg-white text-xs font-medium text-[#1F2937] hover:bg-[#FEF9C3] cursor-pointer whitespace-nowrap"
-                >
-                  Cycle Sample
-                </button>
-                <button
-                  type="button"
-                  onClick={() => updateField('scriptText', '')}
-                  aria-label="Clear script"
-                  className="h-8 w-8 rounded-lg border border-[#FDE047] bg-white text-[#4B5563] inline-flex items-center justify-center hover:border-red-300 hover:bg-red-50 hover:text-red-700 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <textarea
-              id="reel-script-text"
-              value={draft.scriptText}
-              onChange={(e) => updateField('scriptText', e.target.value)}
-              rows={6}
-              placeholder="এখানে আপনার বাংলা বা মিশ্র স্ক্রিপ্ট লিখুন বা পেস্ট করুন..."
-              style={{ fontFamily }}
-              className="w-full rounded-xl border border-[#FDE047] bg-white px-4 py-3 text-[15px] leading-relaxed text-[#1F2937] placeholder:text-slate-400 focus:outline-none focus:border-[#EAB308] focus:ring-2 focus:ring-[#EAB308]/30 resize-y"
-            />
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4B5563] font-mono tabular-nums">
-              <span>
-                {scriptMetrics.words} words · {scriptMetrics.chars} chars · ~
-                {formatShortClock(scriptMetrics.estSec * 1000)}
-                {scriptMetrics.parts > 1 ? ` · ${scriptMetrics.parts} parts (auto-stitched)` : ''}
-              </span>
-              <span>{savedApiKey ? 'API Key: Connected' : 'API Key: Not Connected'}</span>
-            </div>
-
-            {/* Inline prompt when no API key is connected (no upload fallback) */}
-            {!savedApiKey && !generationError && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#EAB308] bg-[#FFFBEB] px-3.5 py-2.5 text-xs text-[#713F12]">
-                <div className="flex items-center gap-2 min-w-0">
-                  <KeyRound className="w-4 h-4 text-[#B45309] shrink-0" />
-                  <span>
-                    Connect your Gemini API key in Settings before generating voiceover &amp;
-                    subtitles.
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={onOpenSettings}
-                  className="h-8 px-3 rounded-lg bg-[#1F2937] hover:bg-[#374151] text-[#FEFCE8] font-semibold cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  Open Settings
-                </button>
-              </div>
-            )}
-
-            {/* Inline generation error message */}
-            {generationError && (
-              <div
-                role="alert"
-                className="flex items-start justify-between gap-3 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-800"
-              >
-                <div className="flex items-start gap-2 min-w-0">
-                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                  <span className="break-words">{generationError}</span>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {!savedApiKey && (
-                    <button
-                      type="button"
-                      onClick={onOpenSettings}
-                      className="h-7 px-2.5 rounded-lg bg-[#1F2937] text-[#FEFCE8] font-semibold cursor-pointer whitespace-nowrap"
-                    >
-                      Settings
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setGenerationError(null)}
-                    aria-label="Dismiss error"
-                    className="text-red-600 hover:text-red-800 cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => void handleGenerateVoiceover()}
-              disabled={isGenerating || isRecording}
-              className="w-full min-h-11 py-2 px-5 rounded-xl bg-[#1F2937] hover:bg-[#374151] disabled:opacity-60 disabled:cursor-not-allowed text-[#FEFCE8] text-sm font-semibold inline-flex items-center justify-center gap-2 text-center leading-snug transition-colors cursor-pointer"
-            >
-              {isGenerating ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin text-[#FDE047] shrink-0" />
-                  <span>{generationProgress}</span>
-                </>
-              ) : (
-                <>
-                  <Volume2 className="w-4 h-4 text-[#FDE047] shrink-0" />
-                  <span>Generate Voice &amp; Captions</span>
-                </>
-              )}
-            </button>
-
-            {/* Generated Voiceover Waveform + 120 Hz Bass Boost */}
-            {voiceResult && audioUrl && (
-              <div className="space-y-3 rounded-xl border border-[#FDE047] bg-[#FFFBEB] p-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4B5563]">
-                  <span className="font-semibold text-[#1F2937]">
-                    Generated Voiceover · {formatShortClock(voiceResult.durationMs)}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => void handleDownloadMp3()}
-                      disabled={isEncodingMp3}
-                      className="h-7 px-2.5 rounded-lg border border-[#EAB308] bg-white hover:bg-[#FEF9C3] text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                    >
-                      {isEncodingMp3 ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Download className="w-3 h-3 text-[#854D0E]" />
-                      )}
-                      <span>MP3</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleDownloadSrt}
-                      className="h-7 px-2.5 rounded-lg border border-[#EAB308] bg-white hover:bg-[#FEF9C3] text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                    >
-                      <FileText className="w-3 h-3 text-[#854D0E]" />
-                      <span>SRT</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={clearGeneratedAudio}
-                      aria-label="Clear generated audio"
-                      className="h-7 w-7 rounded-lg border border-[#FDE047] bg-white text-[#4B5563] inline-flex items-center justify-center hover:border-red-300 hover:bg-red-50 hover:text-red-700 cursor-pointer"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Real PCM Waveform Scrubber */}
-                <div
-                  ref={waveformRef}
-                  onClick={handleWaveformClick}
-                  role="presentation"
-                  className="h-11 flex items-center gap-[2px] cursor-pointer select-none"
-                >
-                  {voiceResult.waveformPeaks.map((peak, idx) => {
-                    const barPos = idx / voiceResult.waveformPeaks.length;
-                    const played = barPos <= progressRatio;
-                    return (
-                      <div
-                        key={idx}
-                        className={`flex-1 rounded-full transition-colors duration-75 ${
-                          played ? 'bg-[#854D0E]' : 'bg-[#FDE047]'
-                        }`}
-                        style={{ height: `${Math.max(14, Math.round(peak * 100))}%` }}
-                      />
-                    );
-                  })}
-                </div>
-
-                {/* 120 Hz Lowshelf Bass Boost (live Web Audio + MP3 + MediaRecorder) */}
-                <div className="space-y-1.5 pt-1 border-t border-[#FDE047]/70">
-                  <div className="flex items-center justify-between text-xs">
-                    <label htmlFor="reel-bass-boost" className="font-medium text-[#1F2937]">
-                      Bass Boost (120 Hz)
-                    </label>
-                    <div className="flex items-center gap-2">
-                      {draft.bassBoostDb > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => updateField('bassBoostDb', 0)}
-                          className="text-[11px] font-medium text-[#854D0E] hover:text-[#713F12] cursor-pointer"
-                        >
-                          Reset
-                        </button>
-                      )}
-                      <span className="font-mono text-[#713F12] tabular-nums">
-                        +{draft.bassBoostDb.toFixed(1)} dB
-                      </span>
-                    </div>
-                  </div>
-                  <input
-                    id="reel-bass-boost"
-                    type="range"
-                    min={0}
-                    max={12}
-                    step={0.5}
-                    value={draft.bassBoostDb}
-                    onChange={(e) => updateField('bassBoostDb', Number(e.target.value))}
-                    className="studio-slider"
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* Cue summary + Auto-Highlight controls + Interactive Word-Chip Bar */}
-            <div className="pt-1 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-[#4B5563]">
-                  <span className="tabular-nums">{cues.length} active cues</span>
-                  {skippedPunctuationCount > 0 && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums text-[#854D0E] font-medium">
-                        {skippedPunctuationCount} punctuation-only{' '}
-                        {skippedPunctuationCount === 1 ? 'line' : 'lines'} skipped
-                      </span>
-                    </>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <label className="inline-flex items-center gap-1.5 text-xs text-[#4B5563] cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={draft.autoHighlightOnUpload}
-                      onChange={(e) => updateField('autoHighlightOnUpload', e.target.checked)}
-                      className="w-3.5 h-3.5 accent-[#1F2937] rounded cursor-pointer"
-                    />
-                    <span>Auto-Highlight</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleReAutoHighlight}
-                    disabled={!draft.subtitleText.trim()}
-                    className="h-7 px-2.5 rounded-lg border border-[#EAB308] bg-white text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1.5 hover:bg-[#FEF9C3] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <Wand2 className="w-3 h-3 text-[#854D0E]" />
-                    <span>Re-Auto Highlight</span>
-                  </button>
-                </div>
-              </div>
-
-              <HighlightWordBar
-                text={draft.subtitleText}
-                onChangeText={(nextText) => updateField('subtitleText', nextText)}
-                highlightColor={draft.highlightColor}
-                font={draft.font}
-                isSubtitleMode
-              />
-            </div>
-          </div>
-
-          <hr className="border-[#FDE047]/80" />
-
-          {/* Highlight Pill Color Picker */}
-          <HighlightColorPicker
-            value={draft.highlightColor}
-            onChange={(hex) => updateField('highlightColor', hex)}
-          />
-
-          <hr className="border-[#FDE047]/80" />
-
-          {/* Top-Right Logo Setup */}
-          <LogoSetupPanel
-            prefs={logoPrefs}
-            asset={logoAsset}
-            isRemovingBg={isRemovingLogoBg}
-            bgProgress={logoBgProgress}
-            note={logoNote}
-            onUpdatePrefs={onUpdateLogoPrefs}
-            onSelectFile={onSelectLogoFile}
-            onRemoveLogo={onRemoveLogo}
-            onRemoveBackground={onRemoveLogoBackground}
-            onRestoreOriginal={onRestoreOriginalLogo}
-          />
-
-          <hr className="border-[#FDE047]/80" />
-
-          {/* Media Layering, Scaling & Auto Background Removal */}
-          <MediaLayerPanel
-            prefs={draft}
-            asset={media.asset}
-            isRemovingBg={media.isRemovingBg}
-            bgProgress={media.bgProgress}
-            bgStatusNote={media.bgStatusNote}
-            onUpdatePrefs={updateMediaPrefs}
-            onSelectFile={(file) => void media.selectFile(file)}
-            onRemoveMedia={media.clearMedia}
-            onRemoveBackground={media.removeBackground}
-            onRestoreOriginal={() => void media.restoreOriginal()}
-          />
-
-          <hr className="border-[#FDE047]/80" />
-
-          {/* Audio-Text Sync Offset */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-3">
-              <label htmlFor="sync-offset-number" className="text-sm font-semibold text-[#1F2937]">
-                Audio-Text Sync Offset
-              </label>
-              <div className="flex items-center gap-1.5">
-                <input
-                  id="sync-offset-number"
-                  type="number"
-                  min={-5000}
-                  max={5000}
-                  step={50}
-                  value={draft.syncOffsetMs}
-                  onChange={(e) => {
-                    const next = Number(e.target.value);
-                    if (Number.isFinite(next)) {
-                      updateField('syncOffsetMs', Math.max(-5000, Math.min(5000, next)));
-                    }
-                  }}
-                  className="w-24 h-8 px-2.5 rounded-lg border border-[#FDE047] bg-white text-right font-mono text-xs text-[#1F2937] tabular-nums focus:outline-none focus:border-[#EAB308]"
-                />
-                <span className="text-xs font-mono text-[#4B5563]">ms</span>
-                {draft.syncOffsetMs !== 0 && (
-                  <button
-                    type="button"
-                    onClick={() => updateField('syncOffsetMs', 0)}
-                    className="h-8 px-2 text-xs text-[#854D0E] hover:text-[#713F12] font-medium cursor-pointer"
-                  >
-                    Zero
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <input
-              type="range"
-              min={-5000}
-              max={5000}
-              step={50}
-              value={draft.syncOffsetMs}
-              onChange={(e) => updateField('syncOffsetMs', Number(e.target.value))}
-              aria-label="Audio-text sync offset slider"
-              className="studio-slider"
-            />
-            <div className="flex items-center justify-between text-[11px] font-mono text-[#713F12]/80 tabular-nums">
-              <span>-5000 ms (delay text)</span>
-              <span>0 ms</span>
-              <span>+5000 ms (advance text)</span>
-            </div>
-          </div>
-
-          <hr className="border-[#FDE047]/80" />
-
-          {/* Reel Styling Controls */}
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <span className="text-sm font-semibold text-[#1F2937] block">Reel Surface</span>
-              <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
-                {SURFACE_OPTIONS.map((opt) => {
-                  const active = draft.surface === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => updateField('surface', opt.value)}
-                      className={`h-9 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
-                        active
-                          ? 'bg-[#1F2937] text-[#FEFCE8]'
-                          : 'text-[#4B5563] hover:text-[#1F2937]'
-                      }`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="w-3 h-3 rounded-full border border-black/20 shrink-0"
-                        style={{ backgroundColor: opt.swatch }}
-                      />
-                      <span>{opt.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-sm font-semibold text-[#1F2937]">Kinetic Motion</span>
-                <label className="inline-flex items-center gap-2 text-xs text-[#4B5563] cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={draft.enableDriftExit}
-                    onChange={(e) => updateField('enableDriftExit', e.target.checked)}
-                    className="w-4 h-4 accent-[#1F2937] rounded cursor-pointer"
-                  />
-                  <span>Smooth Drift Exit</span>
-                </label>
-              </div>
-
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
-                {([
-                  { value: 'auto', label: 'Auto Varied (Per Cue)' },
-                  { value: 'manual', label: 'Manual Preset' },
-                ] as Array<{ value: MotionMode; label: string }>).map((opt) => {
-                  const active = draft.motionMode === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => updateField('motionMode', opt.value)}
-                      className={`h-9 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
-                        active
-                          ? 'bg-[#1F2937] text-[#FEFCE8]'
-                          : 'text-[#4B5563] hover:text-[#1F2937]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {draft.motionMode === 'manual' ? (
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {MOTION_PRESET_OPTIONS.map((preset) => {
-                    const active = draft.motionPreset === preset.value;
-                    return (
-                      <button
-                        key={preset.value}
-                        type="button"
-                        onClick={() => updateField('motionPreset', preset.value as MotionPreset)}
-                        className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                          active
-                            ? 'border-[#1F2937] bg-[#1F2937] text-[#FEFCE8]'
-                            : 'border-[#FDE047] bg-white text-[#1F2937] hover:bg-[#FEF9C3]'
-                        }`}
-                      >
-                        <span className="text-xs font-semibold block">{preset.label}</span>
-                        <span
-                          className={`text-[11px] block mt-0.5 leading-snug ${
-                            active ? 'text-[#FEF08A]' : 'text-[#4B5563]'
-                          }`}
-                        >
-                          {preset.description}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="text-xs text-[#4B5563] leading-relaxed">
-                  Deterministically hashes each cue and chunk to assign distinct non-repeating
-                  presets and entry directions (left, right, bottom, scale) across preview and
-                  export.
-                </p>
-              )}
-
-              {/* Configurable Words on Screen / Burst Count */}
-              <div className="space-y-2 pt-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-[#1F2937]">Words on Screen</span>
-                  <span className="text-xs font-mono text-[#713F12] tabular-nums">
-                    {bursts.length} {bursts.length === 1 ? 'burst' : 'bursts'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-7 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
-                  {WORDS_PER_CHUNK_OPTIONS.map((opt) => {
-                    const active = draft.wordsPerChunk === opt.value;
-                    return (
-                      <button
-                        key={String(opt.value)}
-                        type="button"
-                        onClick={() => updateField('wordsPerChunk', opt.value)}
-                        className={`h-9 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap tabular-nums ${
-                          active
-                            ? 'bg-[#1F2937] text-[#FEFCE8]'
-                            : 'text-[#4B5563] hover:text-[#1F2937]'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <span className="text-sm font-semibold text-[#1F2937] block">Font</span>
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
-                {(['ador', 'hind'] as FontChoice[]).map((fontOption) => {
-                  const active = draft.font === fontOption;
-                  return (
-                    <button
-                      key={fontOption}
-                      type="button"
-                      onClick={() => updateField('font', fontOption)}
-                      className={`h-9 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
-                        active
-                          ? 'bg-[#1F2937] text-[#FEFCE8]'
-                          : 'text-[#4B5563] hover:text-[#1F2937]'
-                      }`}
-                    >
-                      {fontOption === 'ador' ? 'Ador Noirrit' : 'Hind Siliguri'}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-sm">
-                  <label htmlFor="reel-font-size" className="font-medium text-[#1F2937]">
-                    Text Size
-                  </label>
-                  <span className="font-mono text-xs text-[#4B5563] tabular-nums">
-                    {draft.fontSize} px
-                  </span>
-                </div>
-                <input
-                  id="reel-font-size"
-                  type="range"
-                  min={38}
-                  max={94}
-                  step={2}
-                  value={draft.fontSize}
-                  onChange={(e) => updateField('fontSize', Number(e.target.value))}
-                  className="studio-slider"
-                />
-              </div>
-
               <button
                 type="button"
-                onClick={() => updateField('showMicGraphic', !draft.showMicGraphic)}
-                className={`h-10 px-4 rounded-xl border text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
-                  draft.showMicGraphic
-                    ? 'border-[#1F2937] bg-[#1F2937] text-[#FEFCE8]'
-                    : 'border-[#FDE047] bg-white text-[#4B5563] hover:bg-[#FEF9C3]'
-                }`}
+                onClick={handleCancelRecording}
+                className="h-9 px-3 rounded-xl border border-red-300 bg-red-50 text-xs font-semibold text-red-700 inline-flex items-center gap-1 hover:bg-red-100 cursor-pointer whitespace-nowrap shrink-0"
               >
-                {draft.showMicGraphic ? (
-                  <Mic className="w-4 h-4 text-[#FDE047]" />
-                ) : (
-                  <MicOff className="w-4 h-4 text-[#4B5563]" />
-                )}
-                <span>Mic Graphic {draft.showMicGraphic ? 'On' : 'Off'}</span>
+                <Square className="w-3 h-3 fill-current" />
+                <span>{Math.round(recordingProgress)}%</span>
               </button>
-            </div>
+            )}
           </div>
 
-          {/* Clickable Parsed Cue / Burst List */}
-          {bursts.length > 0 && (
-            <div className="pt-2">
-              <div className="flex items-center justify-between gap-2 mb-2.5">
-                <span className="text-sm font-semibold text-[#1F2937]">
-                  {draft.wordsPerChunk === 'auto' ? 'Parsed Cues' : 'Scheduled Bursts'}
-                </span>
-                <span className="text-xs text-[#4B5563] tabular-nums">
-                  {bursts.length} {bursts.length === 1 ? 'item' : 'items'}
-                </span>
-              </div>
-              <div className="divide-y divide-[#FDE047]/70 border-t border-b border-[#FDE047] max-h-[220px] overflow-y-auto">
-                {bursts.map((burst) => {
-                  const active = activeBurst?.id === burst.id;
-                  const presetLabel =
-                    MOTION_PRESET_OPTIONS.find((o) => o.value === burst.motion.preset)
-                      ?.label ?? burst.motion.preset;
-                  return (
-                    <button
-                      key={burst.id}
-                      type="button"
-                      onClick={() => {
-                        const safeOffset = Math.min(0.015, (burst.endSec - burst.startSec) * 0.2);
-                        handleSeek(Math.max(0, burst.startSec - draft.syncOffsetMs / 1000 + safeOffset));
-                      }}
-                      className={`w-full py-2.5 px-2 text-left flex items-baseline justify-between gap-3 transition-colors cursor-pointer ${
-                        active ? 'bg-[#FEF08A]/80' : 'hover:bg-[#FEF9C3]'
-                      }`}
-                    >
-                      <div className="flex items-baseline gap-3 min-w-0">
-                        <span className="font-mono text-xs text-[#713F12] tabular-nums shrink-0">
-                          {formatTimeShort(burst.startSec)}
-                        </span>
-                        <span
-                          className={`text-sm truncate ${
-                            active ? 'text-[#1F2937] font-semibold' : 'text-[#4B5563]'
-                          }`}
-                        >
-                          {burst.text}
-                        </span>
-                      </div>
-                      <span className="text-[11px] text-[#854D0E] whitespace-nowrap shrink-0">
-                        {presetLabel} · {burst.motion.direction}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+          {exportedVideo && !isRecording && (
+            <div className="flex items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={handleDownloadVideo}
+                className="flex-1 h-8 px-3 rounded-lg bg-[#1F2937] text-[#FEFCE8] text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:bg-[#374151] cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download {exportedVideo.extension.toUpperCase()}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleShareVideo()}
+                className="h-8 px-3 rounded-lg border border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:bg-[#FEF08A] cursor-pointer whitespace-nowrap"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share</span>
+              </button>
             </div>
           )}
+
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[#713F12] min-h-[16px]">
+            <span className="tabular-nums truncate">
+              {activeBurst
+                ? `Cue ${activeBurst.cueIndex + 1} · ${activeBurst.words.length}w · ${
+                    MOTION_PRESET_OPTIONS.find((o) => o.value === activeBurst.motion.preset)
+                      ?.label ?? activeBurst.motion.preset
+                  }`
+                : '1080 × 1920 · 9:16'}
+            </span>
+            {feedback && (
+              <span className="text-[#854D0E] font-medium truncate">{feedback}</span>
+            )}
+          </div>
         </div>
       </div>
+
+      {/* Desktop Right Inspector: Sync, Words/Chunk, Motion, Font, Highlights & Media/BG Removal */}
+      <aside className="hidden lg:flex lg:flex-col min-h-0 overflow-y-auto overscroll-contain border-l border-[#FDE047] bg-[#FFFBEB]/85 p-5 space-y-5">
+        {motionAndTimingSection}
+        <hr className="border-[#FDE047]/80" />
+        {highlightSection}
+        <hr className="border-[#FDE047]/80" />
+        {mediaSection}
+      </aside>
+
+      {/* Mobile Bottom Docked 5-Tab Bar + Collapsible Drawer */}
+      <MobileDrawerBar
+        activeTab={mobileTab}
+        onSelectTab={setMobileTab}
+        drawerTitle={mobileTab ? REEL_DRAWER_TITLES[mobileTab] : ''}
+      >
+        {renderMobileDrawerContent()}
+      </MobileDrawerBar>
+
+      {/* Non-dismissible Export Progress Modal with Auto-Hashtags */}
+      <ExportProgressModal
+        open={exportModalOpen}
+        mode="reel"
+        phase={exportPhase}
+        progress={recordingProgress}
+        statusLabel={exportStatusLabel}
+        errorMessage={exportError}
+        sourceText={draft.scriptText || draft.subtitleText}
+        fileName={exportedFileName}
+        onDownloadAgain={handleDownloadVideo}
+        onShare={handleShareVideo}
+        onClose={() => setExportModalOpen(false)}
+        onCancelExport={isRecording ? handleCancelRecording : undefined}
+      />
     </section>
   );
 }

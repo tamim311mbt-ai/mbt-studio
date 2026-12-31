@@ -35,7 +35,7 @@ const EMPHASIS_PUNCT_RE = /[!?！？]/;
 const QUOTE_CHAR_RE = /["'“”‘’`«»]/;
 const SURROUNDING_PUNCT_RE = /^[\s"'“”‘’`«»()[\]{}<>.,!?;:।॥–—\-…/|\\+*=#~]+|[\s"'“”‘’`«»()[\]{}<>.,!?;:।॥–—\-…/|\\+*=#~]+$/g;
 
-const ENGLISH_STOP_WORDS: ReadonlySet<string> = new Set([
+export const ENGLISH_STOP_WORDS: ReadonlySet<string> = new Set([
   'a', 'an', 'the', 'and', 'but', 'or', 'nor', 'so', 'yet', 'for', 'as', 'if', 'than', 'then',
   'is', 'am', 'are', 'was', 'were', 'be', 'been', 'being',
   'have', 'has', 'had', 'do', 'does', 'did',
@@ -55,7 +55,7 @@ const ENGLISH_STOP_WORDS: ReadonlySet<string> = new Set([
   'much', 'many', 'such', 'let', 'lets', 'put', 'say', 'said', 'see', 'seen', 'been',
 ]);
 
-const BENGALI_STOP_WORDS: ReadonlySet<string> = new Set([
+export const BENGALI_STOP_WORDS: ReadonlySet<string> = new Set([
   'আমি', 'আমরা', 'তুমি', 'তোমরা', 'আপনি', 'আপনারা', 'সে', 'তারা', 'তিনি', 'তাঁরা',
   'তুই', 'তোরা', 'এটা', 'এটি', 'সেটা', 'সেটি', 'ওটা', 'ওটি', 'এগুলো', 'সেগুলো', 'ওগুলো',
   'এই', 'সেই', 'ওই', 'ঐ', 'যা', 'তা', 'যে', 'যেটা', 'যেটি', 'যারা', 'যিনি', 'যাঁরা',
@@ -91,7 +91,7 @@ export function hasInlineHighlights(text: string): boolean {
   return INLINE_HIGHLIGHT_RE.test(text);
 }
 
-function stripOuterPunctuation(token: string): string {
+export function stripOuterPunctuation(token: string): string {
   return token.normalize('NFC').replace(SURROUNDING_PUNCT_RE, '');
 }
 
