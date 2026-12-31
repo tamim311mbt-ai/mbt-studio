@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type ClipboardEvent,
   type DragEvent,
 } from 'react';
 import {
@@ -20,6 +21,7 @@ import {
   Square,
   Trash2,
   Video,
+  Wand2,
 } from 'lucide-react';
 import { useCanvasMediaGestures } from '../hooks/useCanvasMediaGestures';
 import type { ActiveLogoAsset } from '../hooks/useLogoAsset';
@@ -33,11 +35,13 @@ import {
   type MotionPreset,
   type SurfaceChoice,
   type VideoDraft,
+  type WordsPerChunk,
 } from '../types';
+import { hasInlineHighlights, runAutoHighlight } from '../utils/autoHighlight';
 import type { BgRemovalProgress } from '../utils/backgroundRemoval';
 import { waitForFontsReady } from '../utils/fonts';
 import { isSupportedMediaFile } from '../utils/mediaLayer';
-import { resolveCueMotionPreset } from '../utils/motionEngine';
+import { buildReelBursts, findActiveBurst } from '../utils/reelChunks';
 import { drawReelFrame, REEL_HEIGHT, REEL_WIDTH } from '../utils/reelRenderer';
 import { downloadBlob, shareOrDownloadBlob } from '../utils/share';
 import { formatTimeShort, parseSubtitles } from '../utils/subtitleParser';
@@ -45,6 +49,16 @@ import { HighlightColorPicker } from './HighlightColorPicker';
 import { HighlightWordBar } from './HighlightWordBar';
 import { LogoSetupPanel } from './LogoSetupPanel';
 import { MediaLayerPanel } from './MediaLayerPanel';
+
+const WORDS_PER_CHUNK_OPTIONS: Array<{ value: WordsPerChunk; label: string }> = [
+  { value: 'auto', label: 'Auto' },
+  { value: 1, label: '1' },
+  { value: 2, label: '2' },
+  { value: 3, label: '3' },
+  { value: 4, label: '4' },
+  { value: 5, label: '5' },
+  { value: 6, label: '6' },
+];
 
 interface ReelStudioProps {
   draft: VideoDraft;
@@ -193,6 +207,17 @@ export function ReelStudio({
   const parsed = useMemo(() => parseSubtitles(draft.subtitleText), [draft.subtitleText]);
   const { cues, skippedPunctuationCount } = parsed;
 
+  const bursts = useMemo(
+    () =>
+      buildReelBursts(cues, draft.wordsPerChunk, draft.motionMode, draft.motionPreset),
+    [cues, draft.wordsPerChunk, draft.motionMode, draft.motionPreset]
+  );
+
+  const activeBurst = useMemo(
+    () => findActiveBurst(bursts, currentTime + draft.syncOffsetMs / 1000),
+    [bursts, currentTime, draft.syncOffsetMs]
+  );
+
   const cueEndDuration = useMemo(() => {
     if (cues.length === 0) return 6;
     return cues[cues.length - 1].endSec + 0.6;
@@ -202,7 +227,7 @@ export function ReelStudio({
 
   const stateRef = useRef({
     draft,
-    cues,
+    bursts,
     totalDuration,
     isPlaying,
     isRecording,
@@ -216,7 +241,7 @@ export function ReelStudio({
   useEffect(() => {
     stateRef.current = {
       draft,
-      cues,
+      bursts,
       totalDuration,
       isPlaying,
       isRecording,
@@ -228,7 +253,7 @@ export function ReelStudio({
     };
   }, [
     draft,
-    cues,
+    bursts,
     totalDuration,
     isPlaying,
     isRecording,
@@ -357,7 +382,7 @@ export function ReelStudio({
       const canvas = canvasRef.current;
       const {
         draft: curDraft,
-        cues: curCues,
+        bursts: curBursts,
         totalDuration: curDuration,
         isPlaying: curPlaying,
         isRecording: curRecording,
@@ -417,7 +442,7 @@ export function ReelStudio({
         drawReelFrame({
           canvas,
           draft: curDraft,
-          cues: curCues,
+          bursts: curBursts,
           effectiveTime,
           totalDuration: curDuration,
           rawTime,
@@ -483,11 +508,64 @@ export function ReelStudio({
     if (!file) return;
     try {
       const text = await file.text();
-      updateField('subtitleText', text);
-      showFeedback(`Imported ${file.name}`);
+      if (draftRef.current.autoHighlightOnUpload && !hasInlineHighlights(text)) {
+        const result = runAutoHighlight(text, { isSubtitleMode: true });
+        updateField('subtitleText', result.text);
+        showFeedback(
+          result.highlightedCount > 0
+            ? `Imported ${file.name} · Auto-highlighted ${result.highlightedCount}`
+            : `Imported ${file.name}`
+        );
+      } else {
+        updateField('subtitleText', text);
+        showFeedback(`Imported ${file.name}`);
+      }
     } catch {
       showFeedback('Could not read subtitle file');
     }
+  };
+
+  const handleSubtitlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = event.clipboardData.getData('text/plain');
+    if (!draftRef.current.autoHighlightOnUpload || !pasted.trim()) return;
+    if (hasInlineHighlights(pasted)) return;
+
+    const el = event.currentTarget;
+    const current = draftRef.current.subtitleText;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const nextText = current.slice(0, start) + pasted + current.slice(end);
+
+    if (hasInlineHighlights(nextText)) return;
+
+    const isReplacingAll = start === 0 && end === current.length;
+    const wordCount = pasted.trim().split(/\s+/).length;
+    if (!isReplacingAll && current.trim().length > 0 && wordCount < 2) return;
+
+    event.preventDefault();
+    const result = runAutoHighlight(nextText, { isSubtitleMode: true });
+    updateField('subtitleText', result.text);
+    if (result.highlightedCount > 0) {
+      showFeedback(
+        `Auto-highlighted ${result.highlightedCount} ${
+          result.highlightedCount === 1 ? 'word' : 'words'
+        }`
+      );
+    }
+  };
+
+  const handleReAutoHighlight = () => {
+    const current = draftRef.current.subtitleText;
+    if (!current.trim()) return;
+    const result = runAutoHighlight(current, { isSubtitleMode: true, force: true });
+    updateField('subtitleText', result.text);
+    showFeedback(
+      result.highlightedCount > 0
+        ? `Auto-highlighted ${result.highlightedCount} ${
+            result.highlightedCount === 1 ? 'word' : 'words'
+          }`
+        : 'No highlight-worthy words found'
+    );
   };
 
   const handleCanvasDragOver = (event: DragEvent<HTMLDivElement>) => {
@@ -844,6 +922,28 @@ export function ReelStudio({
               <span className="tabular-nums">1080 × 1920 px · 9:16</span>
               {feedback && <span className="text-[#854D0E] font-medium truncate ml-2">{feedback}</span>}
             </div>
+
+            {activeBurst && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#713F12] tabular-nums">
+                <span>
+                  Cue {activeBurst.cueIndex + 1}
+                  {activeBurst.totalChunksInCue > 1
+                    ? ` · Chunk ${activeBurst.chunkIndex + 1}/${activeBurst.totalChunksInCue}`
+                    : ''}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {activeBurst.words.length}{' '}
+                  {activeBurst.words.length === 1 ? 'word' : 'words'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-medium text-[#1F2937]">
+                  {MOTION_PRESET_OPTIONS.find((o) => o.value === activeBurst.motion.preset)?.label ??
+                    activeBurst.motion.preset}
+                </span>
+                <span aria-hidden="true">({activeBurst.motion.direction})</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -917,22 +1017,46 @@ export function ReelStudio({
               id="reel-subtitles"
               value={draft.subtitleText}
               onChange={(e) => updateField('subtitleText', e.target.value)}
+              onPaste={handleSubtitlePaste}
               rows={6}
               placeholder="00:00:00,000 --> 00:00:03,000&#10;আপনার ==ক্যাপশন== এখানে লিখুন"
               className="w-full rounded-xl border border-[#FDE047] bg-white px-4 py-3 text-[13px] leading-relaxed font-mono text-[#1F2937] placeholder:text-slate-400 focus:outline-none focus:border-[#EAB308] focus:ring-2 focus:ring-[#EAB308]/30 resize-y"
             />
 
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[#4B5563]">
-              <span className="tabular-nums">{cues.length} active cues</span>
-              {skippedPunctuationCount > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums text-[#854D0E] font-medium">
-                    {skippedPunctuationCount} punctuation-only{' '}
-                    {skippedPunctuationCount === 1 ? 'line' : 'lines'} skipped
-                  </span>
-                </>
-              )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#4B5563]">
+                <span className="tabular-nums">{cues.length} active cues</span>
+                {skippedPunctuationCount > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums text-[#854D0E] font-medium">
+                      {skippedPunctuationCount} punctuation-only{' '}
+                      {skippedPunctuationCount === 1 ? 'line' : 'lines'} skipped
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="inline-flex items-center gap-1.5 text-xs text-[#4B5563] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={draft.autoHighlightOnUpload}
+                    onChange={(e) => updateField('autoHighlightOnUpload', e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[#1F2937] rounded cursor-pointer"
+                  />
+                  <span>Auto-Highlight on Upload</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={handleReAutoHighlight}
+                  disabled={!draft.subtitleText.trim()}
+                  className="h-7 px-2.5 rounded-lg border border-[#EAB308] bg-white text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1.5 hover:bg-[#FEF9C3] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Wand2 className="w-3 h-3 text-[#854D0E]" />
+                  <span>Re-Auto Highlight</span>
+                </button>
+              </div>
             </div>
 
             <div className="pt-1">
@@ -1138,9 +1262,38 @@ export function ReelStudio({
                 </div>
               ) : (
                 <p className="text-xs text-[#4B5563] leading-relaxed">
-                  Automatically cycles Elastic Pop, Mask Slide Up, Blur Focus, Whip Skew, and Type Cascade deterministically across consecutive cues.
+                  Deterministically hashes each cue and chunk to assign distinct non-repeating presets and entry directions (left, right, bottom, scale) across preview and export.
                 </p>
               )}
+
+              {/* Configurable Words on Screen / Burst Count */}
+              <div className="space-y-2 pt-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-[#1F2937]">Words on Screen</span>
+                  <span className="text-xs font-mono text-[#713F12] tabular-nums">
+                    {bursts.length} {bursts.length === 1 ? 'burst' : 'bursts'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-7 gap-1 p-1 rounded-xl bg-[#FEF9C3] border border-[#FDE047]">
+                  {WORDS_PER_CHUNK_OPTIONS.map((opt) => {
+                    const active = draft.wordsPerChunk === opt.value;
+                    return (
+                      <button
+                        key={String(opt.value)}
+                        type="button"
+                        onClick={() => updateField('wordsPerChunk', opt.value)}
+                        className={`h-9 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap tabular-nums ${
+                          active
+                            ? 'bg-[#1F2937] text-[#FEFCE8]'
+                            : 'text-[#4B5563] hover:text-[#1F2937]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             <div className="space-y-2">
@@ -1207,29 +1360,29 @@ export function ReelStudio({
             </div>
           </div>
 
-          {/* Clickable Parsed Cue List */}
-          {cues.length > 0 && (
+          {/* Clickable Parsed Cue / Burst List */}
+          {bursts.length > 0 && (
             <div className="pt-2">
-              <span className="text-sm font-semibold text-[#1F2937] block mb-2.5">
-                Parsed Cues
-              </span>
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <span className="text-sm font-semibold text-[#1F2937]">
+                  {draft.wordsPerChunk === 'auto' ? 'Parsed Cues' : 'Scheduled Bursts'}
+                </span>
+                <span className="text-xs text-[#4B5563] tabular-nums">
+                  {bursts.length} {bursts.length === 1 ? 'item' : 'items'}
+                </span>
+              </div>
               <div className="divide-y divide-[#FDE047]/70 border-t border-b border-[#FDE047] max-h-[220px] overflow-y-auto">
-                {cues.map((cue) => {
-                  const eff = currentTime + draft.syncOffsetMs / 1000;
-                  const active = eff >= cue.startSec && eff <= cue.endSec;
-                  const presetKey = resolveCueMotionPreset(
-                    cue.index,
-                    draft.motionMode,
-                    draft.motionPreset
-                  );
+                {bursts.map((burst) => {
+                  const active = activeBurst?.id === burst.id;
                   const presetLabel =
-                    MOTION_PRESET_OPTIONS.find((o) => o.value === presetKey)?.label ?? presetKey;
+                    MOTION_PRESET_OPTIONS.find((o) => o.value === burst.motion.preset)?.label ??
+                    burst.motion.preset;
                   return (
                     <button
-                      key={cue.id}
+                      key={burst.id}
                       type="button"
                       onClick={() =>
-                        handleSeek(Math.max(0, cue.startSec - draft.syncOffsetMs / 1000 + 0.05))
+                        handleSeek(Math.max(0, burst.startSec - draft.syncOffsetMs / 1000 + 0.04))
                       }
                       className={`w-full py-2.5 px-2 text-left flex items-baseline justify-between gap-3 transition-colors cursor-pointer ${
                         active ? 'bg-[#FEF08A]/80' : 'hover:bg-[#FEF9C3]'
@@ -1237,18 +1390,18 @@ export function ReelStudio({
                     >
                       <div className="flex items-baseline gap-3 min-w-0">
                         <span className="font-mono text-xs text-[#713F12] tabular-nums shrink-0">
-                          {formatTimeShort(cue.startSec)}
+                          {formatTimeShort(burst.startSec)}
                         </span>
                         <span
                           className={`text-sm truncate ${
                             active ? 'text-[#1F2937] font-semibold' : 'text-[#4B5563]'
                           }`}
                         >
-                          {cue.text.replace(/\n/g, ' ')}
+                          {burst.text}
                         </span>
                       </div>
                       <span className="text-[11px] text-[#854D0E] whitespace-nowrap shrink-0">
-                        {presetLabel}
+                        {presetLabel} · {burst.motion.direction}
                       </span>
                     </button>
                   );

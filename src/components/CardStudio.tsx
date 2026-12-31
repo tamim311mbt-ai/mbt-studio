@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type ClipboardEvent,
   type DragEvent,
 } from 'react';
 import {
@@ -11,10 +12,12 @@ import {
   AlignLeft,
   AlignRight,
   Download,
+  FileText,
   Highlighter,
   Share2,
   Trash2,
   Upload,
+  Wand2,
 } from 'lucide-react';
 import { useCanvasMediaGestures } from '../hooks/useCanvasMediaGestures';
 import type { ActiveLogoAsset } from '../hooks/useLogoAsset';
@@ -27,6 +30,7 @@ import type {
   MediaTransformPrefs,
   SurfaceChoice,
 } from '../types';
+import { hasInlineHighlights, runAutoHighlight } from '../utils/autoHighlight';
 import type { BgRemovalProgress } from '../utils/backgroundRemoval';
 import { drawCardToCanvas, exportCardToPngBlob } from '../utils/cardRenderer';
 import { waitForFontsReady } from '../utils/fonts';
@@ -85,6 +89,7 @@ export function CardStudio({
 }: CardStudioProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const textFileInputRef = useRef<HTMLInputElement | null>(null);
   const fontInputRef = useRef<HTMLInputElement | null>(null);
   const draftRef = useRef(draft);
   const logoPrefsRef = useRef(logoPrefs);
@@ -213,6 +218,72 @@ export function CardStudio({
       el.focus();
       el.setSelectionRange(nextStart, nextEnd);
     });
+  };
+
+  const handleTextFileUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const rawText = await file.text();
+      if (draftRef.current.autoHighlightOnUpload && !hasInlineHighlights(rawText)) {
+        const result = runAutoHighlight(rawText, { isSubtitleMode: false });
+        updateField('text', result.text);
+        showFeedback(
+          result.highlightedCount > 0
+            ? `Imported ${file.name} · Auto-highlighted ${result.highlightedCount}`
+            : `Imported ${file.name}`
+        );
+      } else {
+        updateField('text', rawText);
+        showFeedback(`Imported ${file.name}`);
+      }
+    } catch {
+      showFeedback('Could not read text file');
+    }
+  };
+
+  const handleTextareaPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = event.clipboardData.getData('text/plain');
+    if (!draftRef.current.autoHighlightOnUpload || !pasted.trim()) return;
+    if (hasInlineHighlights(pasted)) return;
+
+    const el = event.currentTarget;
+    const current = draftRef.current.text;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const nextText = current.slice(0, start) + pasted + current.slice(end);
+
+    if (hasInlineHighlights(nextText)) return;
+
+    const isReplacingAll = start === 0 && end === current.length;
+    const wordCount = pasted.trim().split(/\s+/).length;
+    if (!isReplacingAll && current.trim().length > 0 && wordCount < 2) return;
+
+    event.preventDefault();
+    const result = runAutoHighlight(nextText, { isSubtitleMode: false });
+    updateField('text', result.text);
+    if (result.highlightedCount > 0) {
+      showFeedback(
+        `Auto-highlighted ${result.highlightedCount} ${
+          result.highlightedCount === 1 ? 'word' : 'words'
+        }`
+      );
+    }
+  };
+
+  const handleReAutoHighlight = () => {
+    const current = draftRef.current.text;
+    if (!current.trim()) return;
+    const result = runAutoHighlight(current, { isSubtitleMode: false, force: true });
+    updateField('text', result.text);
+    showFeedback(
+      result.highlightedCount > 0
+        ? `Auto-highlighted ${result.highlightedCount} ${
+            result.highlightedCount === 1 ? 'word' : 'words'
+          }`
+        : 'No highlight-worthy words found'
+    );
   };
 
   const handleCanvasDragOver = (event: DragEvent<HTMLDivElement>) => {
@@ -354,11 +425,26 @@ export function CardStudio({
         <div className="lg:col-span-6 w-full space-y-6 rounded-2xl border border-[#FDE047] bg-[#FEF9C3]/55 p-5 sm:p-6">
           {/* Caption Text Input */}
           <div>
-            <div className="flex items-center justify-between gap-3 mb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <label htmlFor="card-body-text" className="text-sm font-semibold text-[#1F2937]">
                 Caption Text
               </label>
               <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => textFileInputRef.current?.click()}
+                  className="h-8 px-2.5 rounded-lg border border-[#EAB308] bg-white text-xs font-medium text-[#1F2937] inline-flex items-center gap-1.5 hover:bg-[#FEF9C3] cursor-pointer whitespace-nowrap"
+                >
+                  <FileText className="w-3.5 h-3.5 text-[#854D0E]" />
+                  <span>Import .txt</span>
+                </button>
+                <input
+                  ref={textFileInputRef}
+                  type="file"
+                  accept=".txt,.md"
+                  onChange={(e) => void handleTextFileUpload(e)}
+                  className="hidden"
+                />
                 <button
                   type="button"
                   onClick={handleToggleHighlight}
@@ -384,8 +470,9 @@ export function CardStudio({
               ref={textareaRef}
               value={draft.text}
               onChange={(e) => updateField('text', e.target.value)}
+              onPaste={handleTextareaPaste}
               rows={5}
-              placeholder="Write in Bengali or English. Wrap words in ==text== or *text* to highlight."
+              placeholder="Write or paste Bengali/English text. Auto-highlight detects key words automatically."
               style={{
                 fontFamily:
                   draft.font === 'ador'
@@ -394,6 +481,26 @@ export function CardStudio({
               }}
               className="w-full rounded-xl border border-[#FDE047] bg-white px-4 py-3 text-[16px] leading-relaxed text-[#1F2937] placeholder:text-slate-400 focus:outline-none focus:border-[#EAB308] focus:ring-2 focus:ring-[#EAB308]/30 resize-y"
             />
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-xs text-[#4B5563] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={draft.autoHighlightOnUpload}
+                  onChange={(e) => updateField('autoHighlightOnUpload', e.target.checked)}
+                  className="w-3.5 h-3.5 accent-[#1F2937] rounded cursor-pointer"
+                />
+                <span>Auto-Highlight on Upload</span>
+              </label>
+              <button
+                type="button"
+                onClick={handleReAutoHighlight}
+                disabled={!draft.text.trim()}
+                className="h-7 px-2.5 rounded-lg border border-[#EAB308] bg-white text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1.5 hover:bg-[#FEF9C3] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Wand2 className="w-3 h-3 text-[#854D0E]" />
+                <span>Re-Auto Highlight</span>
+              </button>
+            </div>
             <div className="mt-2.5">
               <HighlightWordBar
                 text={draft.text}

@@ -14,6 +14,8 @@ export type MotionPreset =
   | 'driftExit';
 
 export type MotionMode = 'auto' | 'manual';
+export type EntryDirection = 'left' | 'right' | 'bottom' | 'scale';
+export type WordsPerChunk = 'auto' | 1 | 2 | 3 | 4 | 5 | 6;
 
 export interface MediaTransformPrefs {
   mediaScale: number; // 0.25 to 3.0
@@ -36,6 +38,7 @@ export interface CardDraft extends MediaTransformPrefs {
   surface: SurfaceChoice;
   padding: number; // Logical px on 2048x2048 canvas (96 - 340)
   highlightColor: string; // Hex color for highlight pill/box (text is always #FFFFFF)
+  autoHighlightOnUpload: boolean;
 }
 
 export interface VideoDraft extends MediaTransformPrefs {
@@ -47,8 +50,10 @@ export interface VideoDraft extends MediaTransformPrefs {
   motionMode: MotionMode;
   motionPreset: MotionPreset;
   enableDriftExit: boolean;
+  wordsPerChunk: WordsPerChunk;
   showMicGraphic: boolean;
   highlightColor: string; // Hex color for highlight pill/box (text is always #FFFFFF)
+  autoHighlightOnUpload: boolean;
 }
 
 export interface TextSpan {
@@ -138,6 +143,7 @@ export const DEFAULT_CARD_DRAFT: CardDraft = {
   surface: 'soft',
   padding: 192,
   highlightColor: '#B45309',
+  autoHighlightOnUpload: true,
   ...DEFAULT_MEDIA_PREFS,
 };
 
@@ -168,7 +174,9 @@ Every quiet step carries ==meaning== forward`,
   motionMode: 'auto',
   motionPreset: 'elasticPop',
   enableDriftExit: true,
+  wordsPerChunk: 'auto',
   showMicGraphic: true,
   highlightColor: '#1F2937',
+  autoHighlightOnUpload: true,
   ...DEFAULT_MEDIA_PREFS,
 };

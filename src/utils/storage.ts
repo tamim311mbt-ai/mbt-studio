@@ -13,6 +13,7 @@ import {
   type MotionPreset,
   type SurfaceChoice,
   type VideoDraft,
+  type WordsPerChunk,
 } from '../types';
 
 export const CARD_DRAFT_KEY = 'cardDraft';
@@ -36,6 +37,14 @@ const MOTION_PRESET_VALUES: ReadonlySet<string> = new Set<MotionPreset>([
 const PLACEMENT_VALUES: ReadonlySet<string> = new Set<MediaPlacement>(['background', 'overlay']);
 const MEDIA_KIND_VALUES: ReadonlySet<string> = new Set<MediaKind>(['image', 'video']);
 const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
+
+function sanitizeWordsPerChunk(value: unknown): WordsPerChunk {
+  if (value === 'auto') return 'auto';
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 6) {
+    return value as WordsPerChunk;
+  }
+  return 'auto';
+}
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -109,6 +118,10 @@ export function loadCardDraft(): CardDraft {
       surface: sanitizeSurface(parsed.surface ?? parsed.theme, DEFAULT_CARD_DRAFT.surface),
       padding: clampNumber(parsed.padding, 96, 360, DEFAULT_CARD_DRAFT.padding),
       highlightColor: sanitizeHexColor(parsed.highlightColor, DEFAULT_CARD_DRAFT.highlightColor),
+      autoHighlightOnUpload:
+        typeof parsed.autoHighlightOnUpload === 'boolean'
+          ? parsed.autoHighlightOnUpload
+          : DEFAULT_CARD_DRAFT.autoHighlightOnUpload,
       ...sanitizeMediaPrefs(parsed, DEFAULT_CARD_DRAFT),
     };
   } catch {
@@ -127,6 +140,7 @@ export function saveCardDraft(draft: CardDraft): void {
       surface: draft.surface,
       padding: draft.padding,
       highlightColor: sanitizeHexColor(draft.highlightColor, DEFAULT_CARD_DRAFT.highlightColor),
+      autoHighlightOnUpload: draft.autoHighlightOnUpload,
       mediaScale: clampNumber(draft.mediaScale, 0.25, 3.0, 1.0),
       mediaOffsetX: clampNumber(draft.mediaOffsetX, -100, 100, 0),
       mediaOffsetY: clampNumber(draft.mediaOffsetY, -100, 100, 0),
@@ -180,11 +194,16 @@ export function loadVideoDraft(): VideoDraft {
         typeof parsed.enableDriftExit === 'boolean'
           ? parsed.enableDriftExit
           : DEFAULT_VIDEO_DRAFT.enableDriftExit,
+      wordsPerChunk: sanitizeWordsPerChunk(parsed.wordsPerChunk),
       showMicGraphic:
         typeof parsed.showMicGraphic === 'boolean'
           ? parsed.showMicGraphic
           : DEFAULT_VIDEO_DRAFT.showMicGraphic,
       highlightColor: sanitizeHexColor(parsed.highlightColor, DEFAULT_VIDEO_DRAFT.highlightColor),
+      autoHighlightOnUpload:
+        typeof parsed.autoHighlightOnUpload === 'boolean'
+          ? parsed.autoHighlightOnUpload
+          : DEFAULT_VIDEO_DRAFT.autoHighlightOnUpload,
       ...sanitizeMediaPrefs(parsed, DEFAULT_VIDEO_DRAFT),
     };
   } catch {
@@ -203,8 +222,10 @@ export function saveVideoDraft(draft: VideoDraft): void {
       motionMode: draft.motionMode,
       motionPreset: draft.motionPreset,
       enableDriftExit: draft.enableDriftExit,
+      wordsPerChunk: sanitizeWordsPerChunk(draft.wordsPerChunk),
       showMicGraphic: draft.showMicGraphic,
       highlightColor: sanitizeHexColor(draft.highlightColor, DEFAULT_VIDEO_DRAFT.highlightColor),
+      autoHighlightOnUpload: draft.autoHighlightOnUpload,
       mediaScale: clampNumber(draft.mediaScale, 0.25, 3.0, 1.0),
       mediaOffsetX: clampNumber(draft.mediaOffsetX, -100, 100, 0),
       mediaOffsetY: clampNumber(draft.mediaOffsetY, -100, 100, 0),

@@ -1,4 +1,4 @@
-import type { LogoPrefs, SubtitleCue, VideoDraft } from '../types';
+import type { LogoPrefs, TextSpan, VideoDraft } from '../types';
 import { getCanvasFontFamily } from './fonts';
 import { drawTopRightLogo } from './logoRenderer';
 import {
@@ -7,10 +7,8 @@ import {
   type DrawableMediaElement,
   type SurfacePalette,
 } from './mediaLayer';
-import {
-  computeWordMotionTransform,
-  resolveCueMotionPreset,
-} from './motionEngine';
+import { computeWordMotionTransform } from './motionEngine';
+import { findActiveBurst, type ReelBurstChunk } from './reelChunks';
 import { drawRoundedRectPath } from './textParser';
 
 export const REEL_WIDTH = 1080;
@@ -25,7 +23,7 @@ interface PillMetrics {
 
 function getPillMetrics(fontSize: number): PillMetrics {
   return {
-    padX: fontSize * 0.25,
+    padX: fontSize * 0.26,
     height: fontSize * 1.24,
     radius: fontSize * 0.22,
     gap: fontSize * 0.16,
@@ -43,23 +41,13 @@ interface CueWordLayout {
   index: number;
 }
 
-export function findActiveCue(cues: SubtitleCue[], effectiveTime: number): SubtitleCue | null {
-  for (let i = 0; i < cues.length; i += 1) {
-    const cue = cues[i];
-    if (effectiveTime >= cue.startSec && effectiveTime <= cue.endSec) {
-      return cue;
-    }
-  }
-  return null;
-}
-
 /**
- * Measure and lay out kinetic words with explicit outer gaps around every highlighted pill
- * so adjacent words and neighboring highlight pills never fuse or bleed into each other.
+ * Lay out words of the active burst with explicit outer horizontal margins around
+ * every highlighted pill so adjacent words and neighboring pills never merge.
  */
-function layoutCueWordsWithIsolatedPills(
+function layoutWordsWithIsolatedPills(
   ctx: CanvasRenderingContext2D,
-  cue: SubtitleCue,
+  words: TextSpan[],
   fontSize: number,
   fontFamily: string,
   maxWidth: number,
@@ -97,7 +85,7 @@ function layoutCueWordsWithIsolatedPills(
     return total;
   };
 
-  cue.words.forEach((word, index) => {
+  words.forEach((word, index) => {
     ctx.font = `${word.highlighted ? 700 : 500} ${fontSize}px ${fontFamily}`;
     const textWidth = ctx.measureText(word.text).width;
     const pillWidth = word.highlighted ? textWidth + pill.padX * 2 : 0;
@@ -129,7 +117,6 @@ function layoutCueWordsWithIsolatedPills(
     lines.push({ items: currentLine, width: computeLineWidth(currentLine) });
   }
 
-  // Generous vertical line spacing so stacked highlight pills never touch
   const lineStep = fontSize * 1.62;
   const totalHeight = lines.length > 0 ? (lines.length - 1) * lineStep : 0;
   const startY = centerY - totalHeight / 2;
@@ -295,7 +282,7 @@ function drawMicrophoneGraphic(
 export interface ReelRenderParams {
   canvas: HTMLCanvasElement;
   draft: VideoDraft;
-  cues: SubtitleCue[];
+  bursts: ReelBurstChunk[];
   effectiveTime: number;
   totalDuration: number;
   rawTime: number;
@@ -309,14 +296,15 @@ export interface ReelRenderParams {
 }
 
 /**
- * Draw a single animation frame of the 9:16 kinetic typography reel (1080x1920).
- * - Isolated rounded highlight pills with pure white (#FFFFFF) text centered inside each pill.
- * - Optional uploaded logo rendered cleanly in the top-right corner.
+ * Draw one frame of the 9:16 kinetic typography reel (1080x1920).
+ * Both live preview and MediaRecorder export call this exact function so
+ * per-cue/burst motion preset, entry direction, clip-rect, skew, blur, and
+ * isolated pure-white highlight pills match frame-for-frame.
  */
 export function drawReelFrame({
   canvas,
   draft,
-  cues,
+  bursts,
   effectiveTime,
   totalDuration,
   rawTime,
@@ -357,7 +345,6 @@ export function drawReelFrame({
     drawMediaLayerToCanvas(ctx, mediaElement, REEL_WIDTH, REEL_HEIGHT, draft, draft.surface, true);
   }
 
-  // Top hairline progress bar placed slightly below the top margin
   const progressTop = logoElement && logoPrefs.visible ? 78 : 112;
   if (totalDuration > 0) {
     const progress = Math.min(1, Math.max(0, rawTime / totalDuration));
@@ -367,34 +354,34 @@ export function drawReelFrame({
     ctx.fillRect(96, progressTop, (REEL_WIDTH - 192) * progress, 6);
   }
 
-  // Top-right brand logo isolated cleanly above kinetic text area
   if (logoElement && logoPrefs.visible) {
-    const adjustedLogoPrefs: LogoPrefs = {
-      ...logoPrefs,
-      padding: Math.max(logoPrefs.padding, 118),
-    };
-    drawTopRightLogo(ctx, logoElement, adjustedLogoPrefs, REEL_WIDTH, 1620);
+    drawTopRightLogo(
+      ctx,
+      logoElement,
+      { ...logoPrefs, padding: Math.max(logoPrefs.padding, 118) },
+      REEL_WIDTH,
+      1620
+    );
   }
 
-  const activeCue = findActiveCue(cues, effectiveTime);
+  const activeBurst = findActiveBurst(bursts, effectiveTime);
   const textCenterY = draft.showMicGraphic ? REEL_HEIGHT * 0.44 : REEL_HEIGHT * 0.5;
   const maxWidth = REEL_WIDTH - 180;
 
-  if (activeCue) {
-    const duration = Math.max(0.25, activeCue.endSec - activeCue.startSec);
-    const localTime = Math.max(0, effectiveTime - activeCue.startSec);
-    const remaining = Math.max(0, activeCue.endSec - effectiveTime);
-    const activePreset = resolveCueMotionPreset(
-      activeCue.index,
-      draft.motionMode,
-      draft.motionPreset
-    );
+  if (activeBurst) {
+    const duration = Math.max(0.2, activeBurst.endSec - activeBurst.startSec);
+    const localTime = Math.max(0, effectiveTime - activeBurst.startSec);
+    const remaining = Math.max(0, activeBurst.endSec - effectiveTime);
 
-    let fontSize = draft.fontSize;
+    // Give concise 1–3 word bursts subtle optical presence boost
+    const burstScaleBoost =
+      activeBurst.words.length <= 1 ? 1.24 : activeBurst.words.length === 2 ? 1.12 : 1.0;
+
+    let fontSize = Math.min(112, draft.fontSize * burstScaleBoost);
     let pill = getPillMetrics(fontSize);
-    let layout = layoutCueWordsWithIsolatedPills(
+    let layout = layoutWordsWithIsolatedPills(
       ctx,
-      activeCue,
+      activeBurst.words,
       fontSize,
       fontFamily,
       maxWidth,
@@ -409,9 +396,9 @@ export function drawReelFrame({
       if (maxY - minY <= maxLineSpan || fontSize <= 38) break;
       fontSize *= 0.92;
       pill = getPillMetrics(fontSize);
-      layout = layoutCueWordsWithIsolatedPills(
+      layout = layoutWordsWithIsolatedPills(
         ctx,
-        activeCue,
+        activeBurst.words,
         fontSize,
         fontFamily,
         maxWidth,
@@ -426,7 +413,8 @@ export function drawReelFrame({
 
     for (const word of layout) {
       const motion = computeWordMotionTransform({
-        preset: activePreset,
+        preset: activeBurst.motion.preset,
+        direction: activeBurst.motion.direction,
         wordIndex: word.index,
         wordCount,
         localTime,
@@ -439,39 +427,40 @@ export function drawReelFrame({
       if (motion.opacity <= 0.005) continue;
 
       const boxWidth = word.highlighted ? word.pillWidth : word.textWidth;
-      const anchorX = word.highlighted ? word.pillX + word.pillWidth / 2 : word.drawX + word.textWidth / 2;
+      const anchorX = word.highlighted
+        ? word.pillX + word.pillWidth / 2
+        : word.drawX + word.textWidth / 2;
       const anchorY = word.y;
 
       ctx.save();
 
-      // Clipped baseline reveal mask (`maskSlideUp`)
+      // Razor-clipped baseline mask (`maskSlideUp`)
       if (motion.clipMaskBottomRatio !== null) {
-        const clipPadX = Math.max(24, fontSize * 0.45);
-        const clipH = pill.height + fontSize * 0.45;
-        const clipTop = anchorY - clipH / 2 - fontSize * 0.08;
+        const clipPadX = Math.max(28, fontSize * 0.5);
+        const clipH = pill.height + fontSize * 0.36;
+        const clipTop = anchorY - clipH / 2 - fontSize * 0.06;
         ctx.beginPath();
-        ctx.rect(
-          anchorX - boxWidth / 2 - clipPadX,
-          clipTop,
-          boxWidth + clipPadX * 2,
-          clipH
-        );
+        ctx.rect(anchorX - boxWidth / 2 - clipPadX, clipTop, boxWidth + clipPadX * 2, clipH);
         ctx.clip();
       }
 
       ctx.globalAlpha = motion.opacity;
 
       if (supportsFilter && motion.blurPx > 0.35) {
-        ctx.filter = `blur(${Math.min(18, motion.blurPx).toFixed(1)}px)`;
+        ctx.filter = `blur(${Math.min(24, motion.blurPx).toFixed(1)}px)`;
       }
 
       ctx.translate(anchorX + motion.offsetX, anchorY + motion.offsetY);
+      if (Math.abs(motion.rotationRad) > 0.001) {
+        ctx.rotate(motion.rotationRad);
+      }
       if (Math.abs(motion.skewX) > 0.002) {
         ctx.transform(1, 0, motion.skewX, 1, 0, 0);
       }
       ctx.scale(motion.scaleX, motion.scaleY);
 
       if (word.highlighted) {
+        // Highlight pill stays welded inside its word's exact transformed space
         ctx.fillStyle = highlightColor;
         drawRoundedRectPath(
           ctx,
@@ -499,7 +488,7 @@ export function drawReelFrame({
       }
       ctx.restore();
     }
-  } else if (cues.length === 0) {
+  } else if (bursts.length === 0) {
     ctx.save();
     ctx.font = `500 38px ${fontFamily}`;
     ctx.fillStyle = palette.muted;
