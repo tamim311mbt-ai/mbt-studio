@@ -16,6 +16,121 @@ const CHARON_LANGUAGE_CODE = 'bn-BD';
 const CHARON_STYLE_PROMPT_PREFIX =
   'Speak in pure, authentic Bangladeshi Standard Bengali (প্রমিত বাংলা) with a natural Dhaka pronunciation. Strictly avoid any Kolkata/West Bengal accent, Indian Bengali intonation, or Western/English phonetic accent. Pronounce every Bengali vowel, consonant, and conjunct (যুক্তবর্ণ) clearly and natively like an educated Bangladeshi documentary host. Use a deep bass male voice, speaking like a serious, analytical, investigative documentary narrator (like Decode Bangla) with measured, authoritative pacing and deliberate pauses at dari (।), commas, and paragraph breaks:\n\n';
 
+const MAX_RETRIES = 3;
+const BASE_RETRY_DELAY_MS = 2000;
+const MAX_RETRY_DELAY_MS = 20000;
+const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
+const RETRYABLE_API_STATUSES = new Set([
+  'UNAVAILABLE',
+  'INTERNAL',
+  'DEADLINE_EXCEEDED',
+  'RESOURCE_EXHAUSTED',
+]);
+
+class GeminiHttpError extends Error {
+  public readonly httpStatus: number;
+  public readonly apiStatus: string;
+  public readonly retryAfterMs?: number;
+
+  constructor(
+    message: string,
+    httpStatus: number,
+    apiStatus = '',
+    retryAfterMs?: number
+  ) {
+    super(message);
+    this.name = 'GeminiHttpError';
+    this.httpStatus = httpStatus;
+    this.apiStatus = apiStatus;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function parseRetryAfterMs(headerVal: string | null): number | undefined {
+  if (!headerVal) return undefined;
+  const seconds = Number(headerVal.trim());
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(MAX_RETRY_DELAY_MS, Math.max(1000, Math.round(seconds * 1000)));
+  }
+  const dateMs = Date.parse(headerVal);
+  if (Number.isFinite(dateMs)) {
+    const diff = dateMs - Date.now();
+    if (diff > 0) {
+      return Math.min(MAX_RETRY_DELAY_MS, Math.max(1000, diff));
+    }
+  }
+  return undefined;
+}
+
+function isRetryableGeminiError(err: unknown): boolean {
+  if (err instanceof GeminiHttpError) {
+    if (RETRYABLE_HTTP_STATUSES.has(err.httpStatus)) return true;
+    if (err.apiStatus && RETRYABLE_API_STATUSES.has(err.apiStatus.toUpperCase())) return true;
+    const lower = err.message.toLowerCase();
+    return (
+      lower.includes('unavailable') ||
+      lower.includes('overloaded') ||
+      lower.includes('high demand') ||
+      lower.includes('try again')
+    );
+  }
+  // Fetch network drops / transient browser socket errors
+  if (err instanceof TypeError) {
+    return true;
+  }
+  return false;
+}
+
+function getRetryReasonLabel(err: unknown): string {
+  if (err instanceof GeminiHttpError) {
+    if (err.httpStatus && err.apiStatus) return `HTTP ${err.httpStatus} / ${err.apiStatus}`;
+    if (err.httpStatus) return `HTTP ${err.httpStatus}`;
+    if (err.apiStatus) return err.apiStatus;
+  }
+  return 'Network / Server';
+}
+
+function computeBackoffMs(attemptIndex: number, err: unknown): number {
+  if (err instanceof GeminiHttpError && err.retryAfterMs) {
+    return err.retryAfterMs;
+  }
+  const exponential = BASE_RETRY_DELAY_MS * Math.pow(2, attemptIndex);
+  const jitter = Math.floor(Math.random() * 400);
+  return Math.min(MAX_RETRY_DELAY_MS, exponential + jitter);
+}
+
+async function waitWithRetryCountdown(
+  delayMs: number,
+  retryNum: number,
+  maxRetries: number,
+  reasonLabel: string,
+  onProgress?: (message: string) => void
+): Promise<void> {
+  if (!onProgress) {
+    await sleep(delayMs);
+    return;
+  }
+
+  let remainingSec = Math.max(1, Math.ceil(delayMs / 1000));
+  const startedAt = Date.now();
+
+  while (true) {
+    const elapsed = Date.now() - startedAt;
+    const leftMs = delayMs - elapsed;
+    if (leftMs <= 0) break;
+
+    remainingSec = Math.max(1, Math.ceil(leftMs / 1000));
+    onProgress(
+      `সার্ভার ব্যস্ত (${reasonLabel}) — ${remainingSec} সেকেন্ড পরে আবার চেষ্টা (${retryNum}/${maxRetries}) · Retrying in ${remainingSec}s`
+    );
+    await sleep(Math.min(1000, leftMs));
+  }
+}
+
 interface ParsedPcm {
   sampleRate: number;
   channels: number;
@@ -206,7 +321,7 @@ function splitScriptIntoChunks(script: string, maxChunkLength = 2400): string[] 
   return chunks;
 }
 
-async function callGeminiRest(
+async function callGeminiRestOnce(
   model: string,
   apiKey: string,
   body: Record<string, unknown>
@@ -221,12 +336,18 @@ async function callGeminiRest(
     body: JSON.stringify(body),
   });
 
+  const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'));
   const text = await res.text();
   let parsed: Record<string, unknown> = {};
   try {
     parsed = JSON.parse(text) as Record<string, unknown>;
   } catch {
-    throw new Error(`Gemini API error (HTTP ${res.status}): ${text.slice(0, 200)}`);
+    throw new GeminiHttpError(
+      `Gemini API error (HTTP ${res.status}): ${text.slice(0, 200)}`,
+      res.status,
+      res.status === 503 ? 'UNAVAILABLE' : '',
+      retryAfterMs
+    );
   }
 
   if (!res.ok) {
@@ -235,28 +356,76 @@ async function callGeminiRest(
       | undefined;
     const code = errObj?.code ?? res.status;
     const msg = errObj?.message || `Gemini API error (HTTP ${res.status})`;
-    const status = errObj?.status ? ` (${errObj.status})` : '';
-    throw new Error(`${code} ${msg}${status}`);
+    const apiStatus = errObj?.status ?? '';
+    const statusSuffix = apiStatus ? ` (${apiStatus})` : '';
+    throw new GeminiHttpError(`${code} ${msg}${statusSuffix}`, code, apiStatus, retryAfterMs);
   }
 
   return parsed;
 }
 
-async function synthesizeTtsChunkBrowser(text: string, apiKey: string): Promise<ParsedPcm> {
-  const data = await callGeminiRest(TTS_MODEL, apiKey, {
-    contents: [{ parts: [{ text: `${CHARON_STYLE_PROMPT_PREFIX}${text}` }] }],
-    generationConfig: {
-      responseModalities: ['AUDIO'],
-      speechConfig: {
-        languageCode: CHARON_LANGUAGE_CODE,
-        voiceConfig: {
-          prebuiltVoiceConfig: {
-            voiceName: CHARON_VOICE_NAME,
+async function callGeminiRest(
+  model: string,
+  apiKey: string,
+  body: Record<string, unknown>,
+  onProgress?: (message: string) => void
+): Promise<Record<string, unknown>> {
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    try {
+      if (attempt > 0) {
+        onProgress?.(
+          `আবার চেষ্টা করা হচ্ছে (${attempt}/${MAX_RETRIES})... · Retrying (${attempt}/${MAX_RETRIES})...`
+        );
+      }
+      return await callGeminiRestOnce(model, apiKey, body);
+    } catch (err: unknown) {
+      lastError = err;
+      const canRetry = isRetryableGeminiError(err) && attempt < MAX_RETRIES;
+      if (!canRetry) {
+        if (isRetryableGeminiError(err) && attempt >= MAX_RETRIES) {
+          const reason = getRetryReasonLabel(err);
+          throw new Error(
+            `সার্ভার সাময়িকভাবে ব্যস্ত (${reason})। ${MAX_RETRIES} বার চেষ্টা করার পরেও সফল হয়নি — কিছুক্ষণ পর আবার চেষ্টা করুন। (Temporary server spike after ${MAX_RETRIES} retries; please try again shortly.)`
+          );
+        }
+        throw err;
+      }
+
+      const delayMs = computeBackoffMs(attempt, err);
+      const reasonLabel = getRetryReasonLabel(err);
+      await waitWithRetryCountdown(delayMs, attempt + 1, MAX_RETRIES, reasonLabel, onProgress);
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Gemini API request failed.');
+}
+
+async function synthesizeTtsChunkBrowser(
+  text: string,
+  apiKey: string,
+  onProgress?: (message: string) => void
+): Promise<ParsedPcm> {
+  const data = await callGeminiRest(
+    TTS_MODEL,
+    apiKey,
+    {
+      contents: [{ parts: [{ text: `${CHARON_STYLE_PROMPT_PREFIX}${text}` }] }],
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          languageCode: CHARON_LANGUAGE_CODE,
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName: CHARON_VOICE_NAME,
+            },
           },
         },
       },
     },
-  });
+    onProgress
+  );
 
   const candidates =
     (data.candidates as Array<{
@@ -287,7 +456,8 @@ async function alignSubtitlesWithModelBrowser(
   exactDurationSec: number,
   firstSpeechMs: number,
   lastSpeechMs: number,
-  speechIntervals: SpeechInterval[]
+  speechIntervals: SpeechInterval[],
+  onProgress?: (message: string) => void
 ): Promise<AlignedSubtitleCue[]> {
   const audioForAlignment =
     wavBytes.length > 14 * 1024 * 1024 ? downsampleWavBytes(wavBytes) : wavBytes;
@@ -301,14 +471,17 @@ async function alignSubtitlesWithModelBrowser(
     speechIntervals,
   });
 
-  const data = await callGeminiRest(model, apiKey, {
-    systemInstruction: {
-      parts: [
-        {
-          text: 'You listen to spoken Bengali audio and output drift-free, millisecond-accurate forced-aligned 3-to-5-word subtitle cues in strict HH:MM:SS,mmm SRT format using exact Shuddho Bangla spelling from the reference script.',
-        },
-      ],
-    },
+  const data = await callGeminiRest(
+    model,
+    apiKey,
+    {
+      systemInstruction: {
+        parts: [
+          {
+            text: 'You listen to spoken Bengali audio and output drift-free, millisecond-accurate forced-aligned 3-to-5-word subtitle cues in strict HH:MM:SS,mmm SRT format using exact Shuddho Bangla spelling from the reference script.',
+          },
+        ],
+      },
     contents: [
       {
         parts: [
@@ -373,8 +546,10 @@ async function alignSubtitlesWithModelBrowser(
         },
         required: ['cues'],
       },
+      },
     },
-  });
+    onProgress
+  );
 
   const candidates =
     (data.candidates as Array<{
@@ -423,7 +598,7 @@ export async function generateVoiceAndCaptionsInBrowser(
         ? `Synthesizing Charon voiceover (${i + 1}/${chunks.length})...`
         : 'Synthesizing Charon voiceover...'
     );
-    parsedChunks.push(await synthesizeTtsChunkBrowser(chunks[i], apiKey));
+    parsedChunks.push(await synthesizeTtsChunkBrowser(chunks[i], apiKey, onProgress));
   }
 
   const sampleRate = parsedChunks[0]?.sampleRate || 24000;
@@ -467,7 +642,8 @@ export async function generateVoiceAndCaptionsInBrowser(
       decoded.durationSec,
       decoded.firstSpeechMs,
       decoded.lastSpeechMs,
-      decoded.speechIntervals
+      decoded.speechIntervals,
+      onProgress
     );
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -487,7 +663,8 @@ export async function generateVoiceAndCaptionsInBrowser(
         decoded.durationSec,
         decoded.firstSpeechMs,
         decoded.lastSpeechMs,
-        decoded.speechIntervals
+        decoded.speechIntervals,
+        onProgress
       );
     } else {
       throw err;

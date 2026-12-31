@@ -1189,16 +1189,16 @@ export function ReelStudio({
               type="button"
               onClick={() => void handleGenerateVoiceover()}
               disabled={isGenerating || isRecording}
-              className="w-full h-11 px-5 rounded-xl bg-[#1F2937] hover:bg-[#374151] disabled:opacity-60 disabled:cursor-not-allowed text-[#FEFCE8] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full min-h-11 py-2 px-5 rounded-xl bg-[#1F2937] hover:bg-[#374151] disabled:opacity-60 disabled:cursor-not-allowed text-[#FEFCE8] text-sm font-semibold inline-flex items-center justify-center gap-2 text-center leading-snug transition-colors cursor-pointer"
             >
               {isGenerating ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin text-[#FDE047]" />
+                  <Loader2 className="w-4 h-4 animate-spin text-[#FDE047] shrink-0" />
                   <span>{generationProgress}</span>
                 </>
               ) : (
                 <>
-                  <Volume2 className="w-4 h-4 text-[#FDE047]" />
+                  <Volume2 className="w-4 h-4 text-[#FDE047] shrink-0" />
                   <span>Generate Voice &amp; Captions</span>
                 </>
               )}
