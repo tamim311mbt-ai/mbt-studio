@@ -369,9 +369,12 @@ export function drawReelFrame({
   const maxWidth = REEL_WIDTH - 180;
 
   if (activeBurst) {
-    const duration = Math.max(0.2, activeBurst.endSec - activeBurst.startSec);
+    const duration = Math.max(0.06, activeBurst.endSec - activeBurst.startSec);
     const localTime = Math.max(0, effectiveTime - activeBurst.startSec);
-    const remaining = Math.max(0, activeBurst.endSec - effectiveTime);
+    const remaining = activeBurst.endSec - effectiveTime;
+    if (remaining <= 0.001) {
+      // Hard exit boundary: render zero text cleanly between words/pauses
+    } else {
 
     // Give concise 1–3 word bursts subtle optical presence boost
     const burstScaleBoost =
@@ -412,6 +415,8 @@ export function drawReelFrame({
     const wordCount = Math.max(1, layout.length);
 
     for (const word of layout) {
+      const wt = activeBurst.wordTimings[word.index];
+      const wordStartOffsetSec = wt ? Math.max(0, wt.startSec - activeBurst.startSec) : undefined;
       const motion = computeWordMotionTransform({
         preset: activeBurst.motion.preset,
         direction: activeBurst.motion.direction,
@@ -422,6 +427,7 @@ export function drawReelFrame({
         remainingTime: remaining,
         enableDriftExit: draft.enableDriftExit,
         fontSize,
+        wordStartOffsetSec,
       });
 
       if (motion.opacity <= 0.005) continue;
@@ -488,13 +494,14 @@ export function drawReelFrame({
       }
       ctx.restore();
     }
+    }
   } else if (bursts.length === 0) {
     ctx.save();
     ctx.font = `500 38px ${fontFamily}`;
     ctx.fillStyle = palette.muted;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('Add subtitles to preview', REEL_WIDTH / 2, textCenterY);
+    ctx.fillText('Generate voiceover to preview', REEL_WIDTH / 2, textCenterY);
     ctx.restore();
   }
 

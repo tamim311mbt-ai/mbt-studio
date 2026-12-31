@@ -20,6 +20,7 @@ export const CARD_DRAFT_KEY = 'cardDraft';
 export const VIDEO_DRAFT_KEY = 'videoDraft';
 export const LOGO_PREFS_KEY = 'mbt_logo_prefs';
 export const LAST_ACTIVE_KEY = 'mbt_last_active_at';
+export const GEMINI_API_KEY_STORAGE_KEY = 'mbt_gemini_api_key';
 export const INACTIVITY_LIMIT_MS = 900_000; // 15 minutes
 
 const FONT_VALUES: ReadonlySet<string> = new Set<FontChoice>(['ador', 'hind']);
@@ -169,6 +170,10 @@ export function loadVideoDraft(): VideoDraft {
     if (!isRecord(parsed)) return { ...DEFAULT_VIDEO_DRAFT };
 
     return {
+      scriptText:
+        typeof parsed.scriptText === 'string'
+          ? parsed.scriptText
+          : DEFAULT_VIDEO_DRAFT.scriptText,
       subtitleText:
         typeof parsed.subtitleText === 'string'
           ? parsed.subtitleText
@@ -179,6 +184,7 @@ export function loadVideoDraft(): VideoDraft {
         5000,
         DEFAULT_VIDEO_DRAFT.syncOffsetMs
       ),
+      bassBoostDb: clampNumber(parsed.bassBoostDb, 0, 12, DEFAULT_VIDEO_DRAFT.bassBoostDb),
       font: FONT_VALUES.has(String(parsed.font))
         ? (parsed.font as FontChoice)
         : DEFAULT_VIDEO_DRAFT.font,
@@ -214,8 +220,10 @@ export function loadVideoDraft(): VideoDraft {
 export function saveVideoDraft(draft: VideoDraft): void {
   try {
     const sanitized: VideoDraft = {
+      scriptText: draft.scriptText,
       subtitleText: draft.subtitleText,
       syncOffsetMs: clampNumber(draft.syncOffsetMs, -5000, 5000, 0),
+      bassBoostDb: clampNumber(draft.bassBoostDb, 0, 12, 0),
       font: draft.font,
       fontSize: draft.fontSize,
       surface: draft.surface,
@@ -298,6 +306,27 @@ export function saveLogoPrefs(prefs: LogoPrefs): void {
     window.localStorage.setItem(LOGO_PREFS_KEY, JSON.stringify(sanitized));
   } catch {
     // Ignore storage quota errors.
+  }
+}
+
+export function loadGeminiApiKey(): string {
+  try {
+    return (window.localStorage.getItem(GEMINI_API_KEY_STORAGE_KEY) ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function saveGeminiApiKey(key: string): void {
+  try {
+    const trimmed = key.trim();
+    if (trimmed) {
+      window.localStorage.setItem(GEMINI_API_KEY_STORAGE_KEY, trimmed);
+    } else {
+      window.localStorage.removeItem(GEMINI_API_KEY_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage failures.
   }
 }
 

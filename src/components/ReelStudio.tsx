@@ -4,25 +4,30 @@ import {
   useMemo,
   useRef,
   useState,
-  type ChangeEvent,
-  type ClipboardEvent,
   type DragEvent,
+  type MouseEvent as ReactMouseEvent,
 } from 'react';
 import {
+  AlertCircle,
   Download,
   FileText,
+  KeyRound,
+  Loader2,
   Mic,
   MicOff,
-  Music,
   Pause,
   Play,
   RotateCcw,
+  RotateCw,
   Share2,
   Square,
   Trash2,
   Video,
+  Volume2,
   Wand2,
+  X,
 } from 'lucide-react';
+import { SAMPLE_BENGALI_SCRIPTS } from '../data/sampleScripts';
 import { useCanvasMediaGestures } from '../hooks/useCanvasMediaGestures';
 import type { ActiveLogoAsset } from '../hooks/useLogoAsset';
 import { useMediaAsset } from '../hooks/useMediaAsset';
@@ -33,18 +38,23 @@ import {
   type MediaTransformPrefs,
   type MotionMode,
   type MotionPreset,
+  type StudioGenerationResponse,
   type SurfaceChoice,
   type VideoDraft,
   type WordsPerChunk,
 } from '../types';
-import { hasInlineHighlights, runAutoHighlight } from '../utils/autoHighlight';
+import { runAutoHighlight } from '../utils/autoHighlight';
 import type { BgRemovalProgress } from '../utils/backgroundRemoval';
 import { waitForFontsReady } from '../utils/fonts';
 import { isSupportedMediaFile } from '../utils/mediaLayer';
+import { convertWavBase64ToMp3Blob } from '../utils/mp3Encoder';
 import { buildReelBursts, findActiveBurst } from '../utils/reelChunks';
 import { drawReelFrame, REEL_HEIGHT, REEL_WIDTH } from '../utils/reelRenderer';
 import { downloadBlob, shareOrDownloadBlob } from '../utils/share';
+import { formatShortClock } from '../utils/srtFormat';
+import { generateVoiceAndCaptionsInBrowser } from '../utils/standaloneGemini';
 import { formatTimeShort, parseSubtitles } from '../utils/subtitleParser';
+import { stripHighlightMarkers } from '../utils/textParser';
 import { HighlightColorPicker } from './HighlightColorPicker';
 import { HighlightWordBar } from './HighlightWordBar';
 import { LogoSetupPanel } from './LogoSetupPanel';
@@ -76,11 +86,15 @@ interface ReelStudioProps {
   onRemoveLogo: () => void;
   onRemoveLogoBackground: () => void;
   onRestoreOriginalLogo: () => void;
+  savedApiKey: string;
+  onOpenSettings: () => void;
 }
 
 interface AudioGraph {
   ctx: AudioContext;
   source: MediaElementAudioSourceNode;
+  bassFilter: BiquadFilterNode;
+  limiter: DynamicsCompressorNode;
   analyser: AnalyserNode;
   destination: MediaStreamAudioDestinationNode;
 }
@@ -113,6 +127,15 @@ function mimeToExtension(mimeType: string): string {
   return mimeType.includes('mp4') ? 'mp4' : 'webm';
 }
 
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
 export function ReelStudio({
   draft,
   onChange,
@@ -129,11 +152,12 @@ export function ReelStudio({
   onRemoveLogo,
   onRemoveLogoBackground,
   onRestoreOriginalLogo,
+  savedApiKey,
+  onOpenSettings,
 }: ReelStudioProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const audioInputRef = useRef<HTMLInputElement | null>(null);
-  const subtitleInputRef = useRef<HTMLInputElement | null>(null);
+  const waveformRef = useRef<HTMLDivElement | null>(null);
   const draftRef = useRef(draft);
 
   const audioGraphRef = useRef<AudioGraph | null>(null);
@@ -148,8 +172,14 @@ export function ReelStudio({
   const recordingMimeRef = useRef<string>('video/webm');
   const isCancelledRef = useRef<boolean>(false);
 
+  const [sampleIndex, setSampleIndex] = useState(0);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [generationProgress, setGenerationProgress] = useState('Generating voiceover...');
+  const [generationError, setGenerationError] = useState<string | null>(null);
+  const [isEncodingMp3, setIsEncodingMp3] = useState(false);
+
+  const [voiceResult, setVoiceResult] = useState<StudioGenerationResponse | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
-  const [audioFileName, setAudioFileName] = useState<string | null>(null);
   const [audioDuration, setAudioDuration] = useState<number>(0);
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -171,11 +201,19 @@ export function ReelStudio({
     draftRef.current = draft;
   }, [draft]);
 
+  // Smoothly update live 120 Hz bass boost filter gain
+  useEffect(() => {
+    if (audioGraphRef.current) {
+      const { ctx, bassFilter } = audioGraphRef.current;
+      bassFilter.gain.setTargetAtTime(draft.bassBoostDb, ctx.currentTime, 0.015);
+    }
+  }, [draft.bassBoostDb]);
+
   const showFeedback = useCallback((message: string) => {
     setFeedback(message);
     window.setTimeout(() => {
       setFeedback((current) => (current === message ? null : current));
-    }, 2800);
+    }, 3000);
   }, []);
 
   const updateField = useCallback(
@@ -209,8 +247,22 @@ export function ReelStudio({
 
   const bursts = useMemo(
     () =>
-      buildReelBursts(cues, draft.wordsPerChunk, draft.motionMode, draft.motionPreset),
-    [cues, draft.wordsPerChunk, draft.motionMode, draft.motionPreset]
+      buildReelBursts(
+        cues,
+        draft.wordsPerChunk,
+        draft.motionMode,
+        draft.motionPreset,
+        voiceResult?.cues,
+        audioDuration > 0 ? audioDuration : undefined
+      ),
+    [
+      cues,
+      draft.wordsPerChunk,
+      draft.motionMode,
+      draft.motionPreset,
+      voiceResult?.cues,
+      audioDuration,
+    ]
   );
 
   const activeBurst = useMemo(
@@ -218,12 +270,21 @@ export function ReelStudio({
     [bursts, currentTime, draft.syncOffsetMs]
   );
 
+  const scriptMetrics = useMemo(() => {
+    const trimmed = draft.scriptText.trim();
+    const words = trimmed ? trimmed.split(/\s+/).length : 0;
+    const chars = draft.scriptText.length;
+    const estSec = words > 0 ? Math.max(2, Math.round(words / 2.2)) : 0;
+    return { words, chars, estSec };
+  }, [draft.scriptText]);
+
   const cueEndDuration = useMemo(() => {
     if (cues.length === 0) return 6;
     return cues[cues.length - 1].endSec + 0.6;
   }, [cues]);
 
   const totalDuration = audioDuration > 0 ? audioDuration : cueEndDuration;
+  const progressRatio = totalDuration > 0 ? Math.min(1, currentTime / totalDuration) : 0;
 
   const stateRef = useRef({
     draft,
@@ -264,7 +325,7 @@ export function ReelStudio({
     logoPrefs,
   ]);
 
-  const clearAudioMedia = useCallback(() => {
+  const clearGeneratedAudio = useCallback(() => {
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
@@ -273,7 +334,7 @@ export function ReelStudio({
       if (prev) URL.revokeObjectURL(prev);
       return null;
     });
-    setAudioFileName(null);
+    setVoiceResult(null);
     setAudioDuration(0);
     setCurrentTime(0);
     setIsPlaying(false);
@@ -292,10 +353,11 @@ export function ReelStudio({
       isCancelledRef.current = true;
       mediaRecorderRef.current.stop();
     }
-    clearAudioMedia();
+    clearGeneratedAudio();
+    setGenerationError(null);
     setIsRecording(false);
     setRecordingProgress(0);
-  }, [resetToken, clearAudioMedia]);
+  }, [resetToken, clearGeneratedAudio]);
 
   // Keep Object URLs in refs for guaranteed revocation on unmount
   const audioUrlRef = useRef<string | null>(null);
@@ -340,18 +402,34 @@ export function ReelStudio({
     try {
       const ctx = new AudioCtx();
       const source = ctx.createMediaElementSource(audioEl);
+
+      // 120 Hz lowshelf bass boost + gentle safety limiter before AnalyserNode & MediaRecorder
+      const bassFilter = ctx.createBiquadFilter();
+      bassFilter.type = 'lowshelf';
+      bassFilter.frequency.value = 120;
+      bassFilter.gain.value = draftRef.current.bassBoostDb;
+
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -1.5;
+      limiter.knee.value = 4;
+      limiter.ratio.value = 12;
+      limiter.attack.value = 0.002;
+      limiter.release.value = 0.05;
+
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.8;
 
       const destination = ctx.createMediaStreamDestination();
 
-      source.connect(analyser);
+      source.connect(bassFilter);
+      bassFilter.connect(limiter);
+      limiter.connect(analyser);
       analyser.connect(ctx.destination);
-      source.connect(destination);
+      limiter.connect(destination);
 
       frequencyDataRef.current = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
-      const graph: AudioGraph = { ctx, source, analyser, destination };
+      const graph: AudioGraph = { ctx, source, bassFilter, limiter, analyser, destination };
       audioGraphRef.current = graph;
       return graph;
     } catch {
@@ -371,7 +449,7 @@ export function ReelStudio({
     setIsRecording(false);
   }, []);
 
-  // Smooth requestAnimationFrame loop driving kinetic typography, media layer, & Web Audio mic graphic
+  // Smooth requestAnimationFrame loop driving kinetic typography, media layer, & Web Audio mic wave
   useEffect(() => {
     let active = true;
     let lastUiUpdateMs = 0;
@@ -397,7 +475,7 @@ export function ReelStudio({
       const audioEl = audioRef.current;
 
       if (curAudioUrl && audioEl) {
-        rawTime = audioEl.currentTime;
+        rawTime = audioEl.ended ? curDuration : audioEl.currentTime;
       } else if (curPlaying) {
         rawTime = virtualElapsedRef.current + (nowMs - virtualStartMsRef.current) / 1000;
         if (rawTime >= curDuration) {
@@ -456,7 +534,7 @@ export function ReelStudio({
         });
       }
 
-      if (nowMs - lastUiUpdateMs > 65) {
+      if (nowMs - lastUiUpdateMs > 40) {
         lastUiUpdateMs = nowMs;
         setCurrentTime(rawTime);
         if (curRecording && curDuration > 0) {
@@ -481,76 +559,78 @@ export function ReelStudio({
     };
   }, [finishRecording]);
 
-  const handleAudioUpload = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-
-    const url = URL.createObjectURL(file);
-    setAudioUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
-      return url;
-    });
-    setAudioFileName(file.name);
-    setCurrentTime(0);
-    setIsPlaying(false);
-    virtualElapsedRef.current = 0;
-    setExportedVideo((prev) => {
-      if (prev) URL.revokeObjectURL(prev.url);
-      return null;
-    });
-    showFeedback(`Loaded ${file.name}`);
+  const handleCycleSample = () => {
+    const nextIdx = (sampleIndex + 1) % SAMPLE_BENGALI_SCRIPTS.length;
+    setSampleIndex(nextIdx);
+    updateField('scriptText', SAMPLE_BENGALI_SCRIPTS[nextIdx].content);
+    setGenerationError(null);
+    showFeedback(`Loaded sample: ${SAMPLE_BENGALI_SCRIPTS[nextIdx].title}`);
   };
 
-  const handleSubtitleFileUpload = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    try {
-      const text = await file.text();
-      if (draftRef.current.autoHighlightOnUpload && !hasInlineHighlights(text)) {
-        const result = runAutoHighlight(text, { isSubtitleMode: true });
-        updateField('subtitleText', result.text);
-        showFeedback(
-          result.highlightedCount > 0
-            ? `Imported ${file.name} · Auto-highlighted ${result.highlightedCount}`
-            : `Imported ${file.name}`
-        );
-      } else {
-        updateField('subtitleText', text);
-        showFeedback(`Imported ${file.name}`);
-      }
-    } catch {
-      showFeedback('Could not read subtitle file');
+  const handleGenerateVoiceover = async () => {
+    if (isGenerating || isRecording) return;
+
+    const trimmedKey = savedApiKey.trim();
+    if (!trimmedKey) {
+      setGenerationError('Connect your Gemini API key in Settings before generating.');
+      return;
     }
-  };
 
-  const handleSubtitlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const pasted = event.clipboardData.getData('text/plain');
-    if (!draftRef.current.autoHighlightOnUpload || !pasted.trim()) return;
-    if (hasInlineHighlights(pasted)) return;
+    const trimmedScript = draftRef.current.scriptText.trim();
+    if (!trimmedScript) {
+      setGenerationError('Enter your Bengali narration script above to generate audio and captions.');
+      return;
+    }
 
-    const el = event.currentTarget;
-    const current = draftRef.current.subtitleText;
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const nextText = current.slice(0, start) + pasted + current.slice(end);
+    setIsGenerating(true);
+    setGenerationProgress('Synthesizing Charon voiceover...');
+    setGenerationError(null);
 
-    if (hasInlineHighlights(nextText)) return;
+    if (audioRef.current) {
+      audioRef.current.pause();
+    }
+    setIsPlaying(false);
+    setCurrentTime(0);
+    virtualElapsedRef.current = 0;
 
-    const isReplacingAll = start === 0 && end === current.length;
-    const wordCount = pasted.trim().split(/\s+/).length;
-    if (!isReplacingAll && current.trim().length > 0 && wordCount < 2) return;
-
-    event.preventDefault();
-    const result = runAutoHighlight(nextText, { isSubtitleMode: true });
-    updateField('subtitleText', result.text);
-    if (result.highlightedCount > 0) {
-      showFeedback(
-        `Auto-highlighted ${result.highlightedCount} ${
-          result.highlightedCount === 1 ? 'word' : 'words'
-        }`
+    try {
+      const result = await generateVoiceAndCaptionsInBrowser(
+        trimmedScript,
+        trimmedKey,
+        setGenerationProgress
       );
+
+      const wavBlob = base64ToBlob(result.audioBase64, result.mimeType || 'audio/wav');
+      const nextUrl = URL.createObjectURL(wavBlob);
+
+      setAudioUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return nextUrl;
+      });
+      setVoiceResult(result);
+      setAudioDuration(result.durationMs / 1000);
+      setExportedVideo((prev) => {
+        if (prev) URL.revokeObjectURL(prev.url);
+        return null;
+      });
+
+      // Feed generated SRT cues straight into the Reel renderer with optional smart auto-highlight
+      const nextSubtitleText = draftRef.current.autoHighlightOnUpload
+        ? runAutoHighlight(result.srt, { isSubtitleMode: true }).text
+        : result.srt;
+
+      updateField('subtitleText', nextSubtitleText);
+      showFeedback(
+        `Generated ${formatShortClock(result.durationMs)} voiceover · ${result.cues.length} cues`
+      );
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'An unexpected error occurred while generating voiceover.';
+      setGenerationError(msg);
+    } finally {
+      setIsGenerating(false);
     }
   };
 
@@ -566,6 +646,39 @@ export function ReelStudio({
           }`
         : 'No highlight-worthy words found'
     );
+  };
+
+  const handleDownloadMp3 = async () => {
+    if (!voiceResult?.audioBase64 || isEncodingMp3) return;
+    setIsEncodingMp3(true);
+    setGenerationError(null);
+    try {
+      const mp3Blob = await convertWavBase64ToMp3Blob(
+        voiceResult.audioBase64,
+        voiceResult.sampleRate,
+        voiceResult.channels,
+        draftRef.current.bassBoostDb
+      );
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      downloadBlob(mp3Blob, `mbt-voiceover-${stamp}.mp3`);
+      showFeedback('Saved 128 kbps MP3');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not encode MP3.';
+      setGenerationError(msg);
+    } finally {
+      setIsEncodingMp3(false);
+    }
+  };
+
+  const handleDownloadSrt = () => {
+    const cleanSrt = stripHighlightMarkers(draftRef.current.subtitleText).trim();
+    if (!cleanSrt) return;
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    downloadBlob(
+      new Blob([cleanSrt], { type: 'text/plain;charset=utf-8' }),
+      `mbt-captions-${stamp}.srt`
+    );
+    showFeedback('Saved UTF-8 .SRT');
   };
 
   const handleCanvasDragOver = (event: DragEvent<HTMLDivElement>) => {
@@ -644,6 +757,13 @@ export function ReelStudio({
       virtualStartMsRef.current = performance.now();
     }
     setCurrentTime(clamped);
+  };
+
+  const handleWaveformClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!waveformRef.current || totalDuration <= 0 || isRecording) return;
+    const rect = waveformRef.current.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    handleSeek(ratio * totalDuration);
   };
 
   const handleStartRecording = async () => {
@@ -780,6 +900,11 @@ export function ReelStudio({
     }
   };
 
+  const fontFamily =
+    draft.font === 'ador'
+      ? '"Ador Noirrit Custom", "Ador Noirrit", "Li Ador Noirrit", "Anek Bangla", "Hind Siliguri", sans-serif'
+      : '"Hind Siliguri", "Anek Bangla", sans-serif';
+
   return (
     <section className="w-full max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
       <audio
@@ -788,7 +913,7 @@ export function ReelStudio({
         preload="auto"
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration;
-          setAudioDuration(Number.isFinite(d) && d > 0 ? d : 0);
+          if (Number.isFinite(d) && d > 0) setAudioDuration(d);
         }}
         onEnded={() => {
           if (isRecording) {
@@ -855,12 +980,21 @@ export function ReelStudio({
               </button>
               <button
                 type="button"
-                onClick={handleRestart}
+                onClick={() => handleSeek(currentTime - 5)}
                 disabled={isRecording}
-                aria-label="Restart playback"
+                aria-label="Rewind 5 seconds"
                 className="h-10 w-10 rounded-xl border border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] inline-flex items-center justify-center transition-colors hover:bg-[#FEF08A] disabled:opacity-50 cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSeek(currentTime + 5)}
+                disabled={isRecording}
+                aria-label="Forward 5 seconds"
+                className="h-10 w-10 rounded-xl border border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] inline-flex items-center justify-center transition-colors hover:bg-[#FEF08A] disabled:opacity-50 cursor-pointer"
+              >
+                <RotateCw className="w-4 h-4" />
               </button>
             </div>
 
@@ -920,7 +1054,9 @@ export function ReelStudio({
 
             <div className="flex items-center justify-between text-xs text-[#4B5563] pt-0.5 min-h-[18px]">
               <span className="tabular-nums">1080 × 1920 px · 9:16</span>
-              {feedback && <span className="text-[#854D0E] font-medium truncate ml-2">{feedback}</span>}
+              {feedback && (
+                <span className="text-[#854D0E] font-medium truncate ml-2">{feedback}</span>
+              )}
             </div>
 
             {activeBurst && (
@@ -938,8 +1074,8 @@ export function ReelStudio({
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-medium text-[#1F2937]">
-                  {MOTION_PRESET_OPTIONS.find((o) => o.value === activeBurst.motion.preset)?.label ??
-                    activeBurst.motion.preset}
+                  {MOTION_PRESET_OPTIONS.find((o) => o.value === activeBurst.motion.preset)
+                    ?.label ?? activeBurst.motion.preset}
                 </span>
                 <span aria-hidden="true">({activeBurst.motion.direction})</span>
               </div>
@@ -947,119 +1083,262 @@ export function ReelStudio({
           </div>
         </div>
 
-        {/* Controls Column */}
+        {/* Controls Column (Text-Only Auto-Voiceover & Auto-Subtitle Pipeline) */}
         <div className="lg:col-span-7 w-full space-y-6 rounded-2xl border border-[#FDE047] bg-[#FEF9C3]/55 p-5 sm:p-6">
-          {/* Audio Upload */}
-          <div className="space-y-2.5">
-            <span className="text-sm font-semibold text-[#1F2937] block">Audio Track</span>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => audioInputRef.current?.click()}
-                className="h-10 px-4 rounded-xl border border-[#EAB308] bg-white text-sm font-medium text-[#1F2937] inline-flex items-center gap-2 transition-colors hover:bg-[#FEF9C3] cursor-pointer whitespace-nowrap"
-              >
-                <Music className="w-4 h-4 text-[#854D0E]" />
-                <span>{audioFileName ? 'Replace Audio' : 'Upload MP3 / WAV / M4A'}</span>
-              </button>
-
-              {audioFileName && (
-                <>
-                  <span className="text-xs text-[#4B5563] truncate max-w-[240px]">
-                    {audioFileName}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={clearAudioMedia}
-                    aria-label="Remove audio file"
-                    className="h-8 w-8 rounded-lg border border-[#FDE047] bg-white text-[#4B5563] inline-flex items-center justify-center hover:border-red-300 hover:bg-red-50 hover:text-red-700 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </>
-              )}
-
-              <input
-                ref={audioInputRef}
-                type="file"
-                accept="audio/*,.mp3,.wav,.m4a"
-                onChange={handleAudioUpload}
-                className="hidden"
-              />
-            </div>
-          </div>
-
-          <hr className="border-[#FDE047]/80" />
-
-          {/* Subtitle Input */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label htmlFor="reel-subtitles" className="text-sm font-semibold text-[#1F2937]">
-                Subtitles (SRT, VTT, or timestamped)
-              </label>
-              <button
-                type="button"
-                onClick={() => subtitleInputRef.current?.click()}
-                className="h-8 px-2.5 rounded-lg border border-[#EAB308] bg-white text-xs font-medium text-[#1F2937] inline-flex items-center gap-1.5 hover:bg-[#FEF9C3] cursor-pointer whitespace-nowrap"
-              >
-                <FileText className="w-3.5 h-3.5 text-[#854D0E]" />
-                <span>Import file</span>
-              </button>
-              <input
-                ref={subtitleInputRef}
-                type="file"
-                accept=".srt,.vtt,.txt"
-                onChange={(e) => void handleSubtitleFileUpload(e)}
-                className="hidden"
-              />
-            </div>
-
-            <textarea
-              id="reel-subtitles"
-              value={draft.subtitleText}
-              onChange={(e) => updateField('subtitleText', e.target.value)}
-              onPaste={handleSubtitlePaste}
-              rows={6}
-              placeholder="00:00:00,000 --> 00:00:03,000&#10;আপনার ==ক্যাপশন== এখানে লিখুন"
-              className="w-full rounded-xl border border-[#FDE047] bg-white px-4 py-3 text-[13px] leading-relaxed font-mono text-[#1F2937] placeholder:text-slate-400 focus:outline-none focus:border-[#EAB308] focus:ring-2 focus:ring-[#EAB308]/30 resize-y"
-            />
-
+          {/* Script Input & Auto-Voiceover Generator */}
+          <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[#4B5563]">
-                <span className="tabular-nums">{cues.length} active cues</span>
-                {skippedPunctuationCount > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="tabular-nums text-[#854D0E] font-medium">
-                      {skippedPunctuationCount} punctuation-only{' '}
-                      {skippedPunctuationCount === 1 ? 'line' : 'lines'} skipped
-                    </span>
-                  </>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5">
-                <label className="inline-flex items-center gap-1.5 text-xs text-[#4B5563] cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={draft.autoHighlightOnUpload}
-                    onChange={(e) => updateField('autoHighlightOnUpload', e.target.checked)}
-                    className="w-3.5 h-3.5 accent-[#1F2937] rounded cursor-pointer"
-                  />
-                  <span>Auto-Highlight on Upload</span>
+              <div>
+                <label htmlFor="reel-script-text" className="text-sm font-semibold text-[#1F2937]">
+                  Narration Script
                 </label>
+                <p className="text-xs text-[#4B5563]">
+                  Enter text to auto-generate Charon voiceover &amp; timed Bengali captions.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={handleReAutoHighlight}
-                  disabled={!draft.subtitleText.trim()}
-                  className="h-7 px-2.5 rounded-lg border border-[#EAB308] bg-white text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1.5 hover:bg-[#FEF9C3] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+                  onClick={handleCycleSample}
+                  className="h-8 px-2.5 rounded-lg border border-[#EAB308] bg-white text-xs font-medium text-[#1F2937] hover:bg-[#FEF9C3] cursor-pointer whitespace-nowrap"
                 >
-                  <Wand2 className="w-3 h-3 text-[#854D0E]" />
-                  <span>Re-Auto Highlight</span>
+                  Cycle Sample
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateField('scriptText', '')}
+                  aria-label="Clear script"
+                  className="h-8 w-8 rounded-lg border border-[#FDE047] bg-white text-[#4B5563] inline-flex items-center justify-center hover:border-red-300 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
 
-            <div className="pt-1">
+            <textarea
+              id="reel-script-text"
+              value={draft.scriptText}
+              onChange={(e) => updateField('scriptText', e.target.value)}
+              rows={6}
+              placeholder="এখানে আপনার বাংলা বা মিশ্র স্ক্রিপ্ট লিখুন বা পেস্ট করুন..."
+              style={{ fontFamily }}
+              className="w-full rounded-xl border border-[#FDE047] bg-white px-4 py-3 text-[15px] leading-relaxed text-[#1F2937] placeholder:text-slate-400 focus:outline-none focus:border-[#EAB308] focus:ring-2 focus:ring-[#EAB308]/30 resize-y"
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4B5563] font-mono tabular-nums">
+              <span>
+                {scriptMetrics.words} words · {scriptMetrics.chars} chars · ~
+                {formatShortClock(scriptMetrics.estSec * 1000)}
+              </span>
+              <span>{savedApiKey ? 'API Key: Connected' : 'API Key: Not Connected'}</span>
+            </div>
+
+            {/* Inline prompt when no API key is connected (no upload fallback) */}
+            {!savedApiKey && !generationError && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#EAB308] bg-[#FFFBEB] px-3.5 py-2.5 text-xs text-[#713F12]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <KeyRound className="w-4 h-4 text-[#B45309] shrink-0" />
+                  <span>
+                    Connect your Gemini API key in Settings before generating voiceover &amp;
+                    subtitles.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="h-8 px-3 rounded-lg bg-[#1F2937] hover:bg-[#374151] text-[#FEFCE8] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Open Settings
+                </button>
+              </div>
+            )}
+
+            {/* Inline generation error message */}
+            {generationError && (
+              <div
+                role="alert"
+                className="flex items-start justify-between gap-3 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-800"
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <span className="break-words">{generationError}</span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {!savedApiKey && (
+                    <button
+                      type="button"
+                      onClick={onOpenSettings}
+                      className="h-7 px-2.5 rounded-lg bg-[#1F2937] text-[#FEFCE8] font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      Settings
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setGenerationError(null)}
+                    aria-label="Dismiss error"
+                    className="text-red-600 hover:text-red-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void handleGenerateVoiceover()}
+              disabled={isGenerating || isRecording}
+              className="w-full h-11 px-5 rounded-xl bg-[#1F2937] hover:bg-[#374151] disabled:opacity-60 disabled:cursor-not-allowed text-[#FEFCE8] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              {isGenerating ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin text-[#FDE047]" />
+                  <span>{generationProgress}</span>
+                </>
+              ) : (
+                <>
+                  <Volume2 className="w-4 h-4 text-[#FDE047]" />
+                  <span>Generate Voice &amp; Captions</span>
+                </>
+              )}
+            </button>
+
+            {/* Generated Voiceover Waveform + 120 Hz Bass Boost */}
+            {voiceResult && audioUrl && (
+              <div className="space-y-3 rounded-xl border border-[#FDE047] bg-[#FFFBEB] p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4B5563]">
+                  <span className="font-semibold text-[#1F2937]">
+                    Generated Voiceover · {formatShortClock(voiceResult.durationMs)}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadMp3()}
+                      disabled={isEncodingMp3}
+                      className="h-7 px-2.5 rounded-lg border border-[#EAB308] bg-white hover:bg-[#FEF9C3] text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {isEncodingMp3 ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Download className="w-3 h-3 text-[#854D0E]" />
+                      )}
+                      <span>MP3</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadSrt}
+                      className="h-7 px-2.5 rounded-lg border border-[#EAB308] bg-white hover:bg-[#FEF9C3] text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <FileText className="w-3 h-3 text-[#854D0E]" />
+                      <span>SRT</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={clearGeneratedAudio}
+                      aria-label="Clear generated audio"
+                      className="h-7 w-7 rounded-lg border border-[#FDE047] bg-white text-[#4B5563] inline-flex items-center justify-center hover:border-red-300 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Real PCM Waveform Scrubber */}
+                <div
+                  ref={waveformRef}
+                  onClick={handleWaveformClick}
+                  role="presentation"
+                  className="h-11 flex items-center gap-[2px] cursor-pointer select-none"
+                >
+                  {voiceResult.waveformPeaks.map((peak, idx) => {
+                    const barPos = idx / voiceResult.waveformPeaks.length;
+                    const played = barPos <= progressRatio;
+                    return (
+                      <div
+                        key={idx}
+                        className={`flex-1 rounded-full transition-colors duration-75 ${
+                          played ? 'bg-[#854D0E]' : 'bg-[#FDE047]'
+                        }`}
+                        style={{ height: `${Math.max(14, Math.round(peak * 100))}%` }}
+                      />
+                    );
+                  })}
+                </div>
+
+                {/* 120 Hz Lowshelf Bass Boost (live Web Audio + MP3 + MediaRecorder) */}
+                <div className="space-y-1.5 pt-1 border-t border-[#FDE047]/70">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor="reel-bass-boost" className="font-medium text-[#1F2937]">
+                      Bass Boost (120 Hz)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      {draft.bassBoostDb > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => updateField('bassBoostDb', 0)}
+                          className="text-[11px] font-medium text-[#854D0E] hover:text-[#713F12] cursor-pointer"
+                        >
+                          Reset
+                        </button>
+                      )}
+                      <span className="font-mono text-[#713F12] tabular-nums">
+                        +{draft.bassBoostDb.toFixed(1)} dB
+                      </span>
+                    </div>
+                  </div>
+                  <input
+                    id="reel-bass-boost"
+                    type="range"
+                    min={0}
+                    max={12}
+                    step={0.5}
+                    value={draft.bassBoostDb}
+                    onChange={(e) => updateField('bassBoostDb', Number(e.target.value))}
+                    className="studio-slider"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Cue summary + Auto-Highlight controls + Interactive Word-Chip Bar */}
+            <div className="pt-1 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#4B5563]">
+                  <span className="tabular-nums">{cues.length} active cues</span>
+                  {skippedPunctuationCount > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums text-[#854D0E] font-medium">
+                        {skippedPunctuationCount} punctuation-only{' '}
+                        {skippedPunctuationCount === 1 ? 'line' : 'lines'} skipped
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <label className="inline-flex items-center gap-1.5 text-xs text-[#4B5563] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={draft.autoHighlightOnUpload}
+                      onChange={(e) => updateField('autoHighlightOnUpload', e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[#1F2937] rounded cursor-pointer"
+                    />
+                    <span>Auto-Highlight</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleReAutoHighlight}
+                    disabled={!draft.subtitleText.trim()}
+                    className="h-7 px-2.5 rounded-lg border border-[#EAB308] bg-white text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1.5 hover:bg-[#FEF9C3] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Wand2 className="w-3 h-3 text-[#854D0E]" />
+                    <span>Re-Auto Highlight</span>
+                  </button>
+                </div>
+              </div>
+
               <HighlightWordBar
                 text={draft.subtitleText}
                 onChangeText={(nextText) => updateField('subtitleText', nextText)}
@@ -1262,7 +1541,9 @@ export function ReelStudio({
                 </div>
               ) : (
                 <p className="text-xs text-[#4B5563] leading-relaxed">
-                  Deterministically hashes each cue and chunk to assign distinct non-repeating presets and entry directions (left, right, bottom, scale) across preview and export.
+                  Deterministically hashes each cue and chunk to assign distinct non-repeating
+                  presets and entry directions (left, right, bottom, scale) across preview and
+                  export.
                 </p>
               )}
 
@@ -1375,15 +1656,16 @@ export function ReelStudio({
                 {bursts.map((burst) => {
                   const active = activeBurst?.id === burst.id;
                   const presetLabel =
-                    MOTION_PRESET_OPTIONS.find((o) => o.value === burst.motion.preset)?.label ??
-                    burst.motion.preset;
+                    MOTION_PRESET_OPTIONS.find((o) => o.value === burst.motion.preset)
+                      ?.label ?? burst.motion.preset;
                   return (
                     <button
                       key={burst.id}
                       type="button"
-                      onClick={() =>
-                        handleSeek(Math.max(0, burst.startSec - draft.syncOffsetMs / 1000 + 0.04))
-                      }
+                      onClick={() => {
+                        const safeOffset = Math.min(0.015, (burst.endSec - burst.startSec) * 0.2);
+                        handleSeek(Math.max(0, burst.startSec - draft.syncOffsetMs / 1000 + safeOffset));
+                      }}
                       className={`w-full py-2.5 px-2 text-left flex items-baseline justify-between gap-3 transition-colors cursor-pointer ${
                         active ? 'bg-[#FEF08A]/80' : 'hover:bg-[#FEF9C3]'
                       }`}

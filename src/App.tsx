@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RotateCcw, X } from 'lucide-react';
+import { RotateCcw, Settings, X } from 'lucide-react';
+import { ApiKeySettingsModal } from './components/ApiKeySettingsModal';
 import { CardStudio } from './components/CardStudio';
 import { ReelStudio } from './components/ReelStudio';
 import { useLogoAsset } from './hooks/useLogoAsset';
@@ -19,10 +20,12 @@ import {
   INACTIVITY_LIMIT_MS,
   isSessionExpired,
   loadCardDraft,
+  loadGeminiApiKey,
   loadLogoPrefs,
   loadVideoDraft,
   readLastActiveTimestamp,
   saveCardDraft,
+  saveGeminiApiKey,
   saveLogoPrefs,
   saveVideoDraft,
   touchLastActiveTimestamp,
@@ -75,6 +78,8 @@ export default function App() {
   const [videoDraft, setVideoDraft] = useState<VideoDraft>(initialRef.current.video);
   const [logoPrefs, setLogoPrefs] = useState<LogoPrefs>(initialRef.current.logo);
   const [customAdorLoaded, setCustomAdorLoaded] = useState(false);
+  const [savedApiKey, setSavedApiKey] = useState<string>(() => loadGeminiApiKey());
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [resetToken, setResetToken] = useState(0);
   const [cleanupNotice, setCleanupNotice] = useState<string | null>(
     initialRef.current.didAutoReset
@@ -265,6 +270,16 @@ export default function App() {
     return ok;
   }, []);
 
+  const handleSaveApiKey = useCallback((nextKey: string) => {
+    saveGeminiApiKey(nextKey);
+    setSavedApiKey(nextKey.trim());
+  }, []);
+
+  const handleRemoveApiKey = useCallback(() => {
+    saveGeminiApiKey('');
+    setSavedApiKey('');
+  }, []);
+
   return (
     <div className="min-h-dvh w-full bg-[#FEFCE8] text-[#1F2937] flex flex-col animate-studio-in">
       <header className="sticky top-0 z-30 h-16 bg-[#FFFBEB]/95 backdrop-blur-sm border-b border-[#FDE047]">
@@ -314,14 +329,30 @@ export default function App() {
             </button>
           </nav>
 
-          <button
-            type="button"
-            onClick={handleResetActiveDraft}
-            className="h-9 px-3.5 rounded-lg border border-[#EAB308] bg-[#FEF9C3] text-xs font-medium text-[#1F2937] inline-flex items-center gap-1.5 transition-colors hover:bg-[#FEF08A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Clear Draft</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowSettingsModal(true)}
+              aria-label="API Key Settings"
+              title="API Key Settings"
+              className={`h-9 w-9 rounded-lg border inline-flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] cursor-pointer shrink-0 ${
+                savedApiKey
+                  ? 'border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] hover:bg-[#FEF08A]'
+                  : 'border-[#B45309] bg-[#B45309]/10 text-[#92400E] hover:bg-[#B45309]/20'
+              }`}
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleResetActiveDraft}
+              className="h-9 px-3.5 rounded-lg border border-[#EAB308] bg-[#FEF9C3] text-xs font-medium text-[#1F2937] inline-flex items-center gap-1.5 transition-colors hover:bg-[#FEF08A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Clear Draft</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -381,9 +412,19 @@ export default function App() {
             onRemoveLogo={logo.clearLogo}
             onRemoveLogoBackground={() => void logo.removeLogoBackground()}
             onRestoreOriginalLogo={() => void logo.restoreOriginalLogo()}
+            savedApiKey={savedApiKey}
+            onOpenSettings={() => setShowSettingsModal(true)}
           />
         )}
       </main>
+
+      <ApiKeySettingsModal
+        open={showSettingsModal}
+        savedApiKey={savedApiKey}
+        onSaveKey={handleSaveApiKey}
+        onRemoveKey={handleRemoveApiKey}
+        onClose={() => setShowSettingsModal(false)}
+      />
     </div>
   );
 }

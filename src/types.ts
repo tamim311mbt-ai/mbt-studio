@@ -1,3 +1,5 @@
+import { SAMPLE_BENGALI_SCRIPTS } from './data/sampleScripts';
+
 export type FontChoice = 'ador' | 'hind';
 export type SurfaceChoice = 'soft' | 'cream' | 'white' | 'dark';
 export type AlignChoice = 'left' | 'center' | 'right';
@@ -42,8 +44,10 @@ export interface CardDraft extends MediaTransformPrefs {
 }
 
 export interface VideoDraft extends MediaTransformPrefs {
+  scriptText: string;
   subtitleText: string;
   syncOffsetMs: number; // -5000 to +5000 ms
+  bassBoostDb: number; // 0 to 12 dB (120 Hz lowshelf)
   font: FontChoice;
   fontSize: number; // Logical px on 1080x1920 canvas (38 - 94)
   surface: SurfaceChoice;
@@ -61,6 +65,12 @@ export interface TextSpan {
   highlighted: boolean;
 }
 
+export interface WordTiming {
+  text: string;
+  startSec: number;
+  endSec: number;
+}
+
 export interface SubtitleCue {
   id: string;
   index: number;
@@ -69,6 +79,7 @@ export interface SubtitleCue {
   text: string;
   spans: TextSpan[];
   words: TextSpan[];
+  wordTimings?: WordTiming[];
 }
 
 export interface LogoPrefs {
@@ -148,6 +159,7 @@ export const DEFAULT_CARD_DRAFT: CardDraft = {
 };
 
 export const DEFAULT_VIDEO_DRAFT: VideoDraft = {
+  scriptText: SAMPLE_BENGALI_SCRIPTS[0].content,
   subtitleText: `1
 00:00:00,000 --> 00:00:02,800
 কিছু মুহূর্ত ==চিরদিন== মনে থেকে যায়
@@ -168,6 +180,7 @@ export const DEFAULT_VIDEO_DRAFT: VideoDraft = {
 00:00:06,700 --> 00:00:09,600
 Every quiet step carries ==meaning== forward`,
   syncOffsetMs: 0,
+  bassBoostDb: 0,
   font: 'ador',
   fontSize: 64,
   surface: 'soft',
@@ -180,3 +193,56 @@ Every quiet step carries ==meaning== forward`,
   autoHighlightOnUpload: true,
   ...DEFAULT_MEDIA_PREFS,
 };
+
+export interface AlignedWordTiming {
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface AlignedSubtitleCue {
+  index: number;
+  startMs: number;
+  endMs: number;
+  text: string;
+  words?: AlignedWordTiming[];
+}
+
+export interface StudioGenerationResponse {
+  audioBase64: string;
+  mimeType: string;
+  sampleRate: number;
+  channels: number;
+  durationMs: number;
+  waveformPeaks: number[];
+  cues: AlignedSubtitleCue[];
+  srt: string;
+  ttsModel: string;
+  captionModel: string;
+}
+
+export type GenerationJobState = 'synthesizing' | 'aligning' | 'completed' | 'failed';
+
+export interface SynthesisJobResult {
+  audioBase64: string;
+  mimeType: string;
+  sampleRate: number;
+  channels: number;
+  ttsModel: string;
+}
+
+export interface AlignmentJobResult {
+  cues: AlignedSubtitleCue[];
+  srt: string;
+  captionModel: string;
+}
+
+export interface GenerationJobResponse {
+  jobId: string;
+  status: GenerationJobState;
+  progressMessage: string;
+  synthesis?: SynthesisJobResult;
+  alignment?: AlignmentJobResult;
+  result?: StudioGenerationResponse;
+  error?: string;
+}

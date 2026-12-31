@@ -178,6 +178,7 @@ export function computeWordMotionTransform(params: {
   remainingTime: number;
   enableDriftExit: boolean;
   fontSize: number;
+  wordStartOffsetSec?: number;
 }): WordTransformState {
   const {
     preset,
@@ -189,11 +190,47 @@ export function computeWordMotionTransform(params: {
     remainingTime,
     enableDriftExit,
     fontSize,
+    wordStartOffsetSec,
   } = params;
 
+  // Hard gate: never render a word before its exact spoken timestamp or after burst end
+  if (remainingTime <= 0.001) {
+    return {
+      opacity: 0,
+      offsetX: 0,
+      offsetY: 0,
+      scaleX: 1,
+      scaleY: 1,
+      skewX: 0,
+      rotationRad: 0,
+      blurPx: 0,
+      clipMaskBottomRatio: null,
+    };
+  }
+
   const safeCount = Math.max(1, wordCount);
-  const effectiveDuration = Math.max(0.35, cueDuration);
+  const effectiveDuration = Math.max(0.1, cueDuration);
   const dirSign = direction === 'right' ? 1 : -1;
+
+  // When exact per-word timing offset is provided, start each word's entrance strictly at its spoken onset
+  const hasWordGate =
+    typeof wordStartOffsetSec === 'number' && Number.isFinite(wordStartOffsetSec);
+  const wordLocalTime = hasWordGate ? localTime - wordStartOffsetSec : localTime;
+  if (hasWordGate && wordLocalTime < 0) {
+    return {
+      opacity: 0,
+      offsetX: 0,
+      offsetY: 0,
+      scaleX: 1,
+      scaleY: 1,
+      skewX: 0,
+      rotationRad: 0,
+      blurPx: 0,
+      clipMaskBottomRatio: null,
+    };
+  }
+  const activeTime = hasWordGate ? wordLocalTime : localTime;
+  const effStagger = (defaultVal: number) => (hasWordGate ? 0 : defaultVal);
 
   let opacity = 1;
   let offsetX = 0;
@@ -208,9 +245,9 @@ export function computeWordMotionTransform(params: {
   switch (preset) {
     case 'elasticPop': {
       // Punchy oversized spring bounce from small scale + crisp micro tilt settle
-      const stagger = Math.min(0.085, (effectiveDuration * 0.36) / safeCount);
-      const enterDur = Math.min(0.58, Math.max(0.28, effectiveDuration * 0.55));
-      const wt = (localTime - wordIndex * stagger) / enterDur;
+      const stagger = effStagger(Math.min(0.085, (effectiveDuration * 0.36) / safeCount));
+      const enterDur = Math.min(0.42, Math.max(0.14, effectiveDuration * 0.45));
+      const wt = (activeTime - wordIndex * stagger) / enterDur;
       if (wt <= 0) {
         opacity = 0;
         scaleX = 0.25;
@@ -218,7 +255,7 @@ export function computeWordMotionTransform(params: {
         rotationRad = (wordIndex % 2 === 0 ? -1 : 1) * 0.1;
       } else {
         const spring = easeSpringOvershoot(wt);
-        opacity = easeOutCubic(Math.min(1, wt * 3.2));
+        opacity = easeOutCubic(Math.min(1, wt * 3.5));
         const sc = 0.28 + 0.72 * spring;
         scaleX = sc;
         scaleY = 0.28 + 0.72 * easeOutBack(Math.min(1, wt * 1.15), 2.1);
@@ -230,16 +267,16 @@ export function computeWordMotionTransform(params: {
 
     case 'maskSlideUp': {
       // Razor-clipped baseline reveal rising boldly up from underneath its clip mask
-      const stagger = Math.min(0.08, (effectiveDuration * 0.34) / safeCount);
-      const enterDur = Math.min(0.52, Math.max(0.26, effectiveDuration * 0.48));
-      const wt = (localTime - wordIndex * stagger) / enterDur;
+      const stagger = effStagger(Math.min(0.08, (effectiveDuration * 0.34) / safeCount));
+      const enterDur = Math.min(0.38, Math.max(0.14, effectiveDuration * 0.42));
+      const wt = (activeTime - wordIndex * stagger) / enterDur;
       if (wt <= 0) {
         opacity = 0;
         offsetY = fontSize * 1.45;
         clipMaskBottomRatio = 0;
       } else {
         const eased = easeOutQuint(wt);
-        opacity = Math.min(1, wt * 4.0);
+        opacity = Math.min(1, wt * 4.2);
         offsetY = (1 - eased) * fontSize * 1.45;
         clipMaskBottomRatio = eased;
       }
@@ -248,9 +285,9 @@ export function computeWordMotionTransform(params: {
 
     case 'blurFocusIn': {
       // Dramatic camera-rack defocus (22px -> 0px) + tracking spread tightening inward
-      const stagger = Math.min(0.095, (effectiveDuration * 0.38) / safeCount);
-      const enterDur = Math.min(0.64, Math.max(0.32, effectiveDuration * 0.56));
-      const wt = (localTime - wordIndex * stagger) / enterDur;
+      const stagger = effStagger(Math.min(0.095, (effectiveDuration * 0.38) / safeCount));
+      const enterDur = Math.min(0.46, Math.max(0.16, effectiveDuration * 0.48));
+      const wt = (activeTime - wordIndex * stagger) / enterDur;
       if (wt <= 0) {
         opacity = 0;
         blurPx = 22;
@@ -258,7 +295,7 @@ export function computeWordMotionTransform(params: {
         scaleY = 1.24;
       } else {
         const eased = easeOutExpo(wt);
-        opacity = easeOutCubic(Math.min(1, wt * 1.9));
+        opacity = easeOutCubic(Math.min(1, wt * 2.1));
         blurPx = (1 - eased) * 22;
         const sc = 1.24 - eased * 0.24;
         scaleX = sc;
@@ -274,10 +311,11 @@ export function computeWordMotionTransform(params: {
 
     case 'whipSkew': {
       // High-velocity horizontal whip with bold slant skew snapping straight
-      const stagger = Math.min(0.06, (effectiveDuration * 0.3) / safeCount);
-      const enterDur = Math.min(0.46, Math.max(0.24, effectiveDuration * 0.46));
-      const wt = (localTime - wordIndex * stagger) / enterDur;
-      const whipSide = direction === 'right' ? 1 : direction === 'left' ? -1 : wordIndex % 2 === 0 ? -1 : 1;
+      const stagger = effStagger(Math.min(0.06, (effectiveDuration * 0.3) / safeCount));
+      const enterDur = Math.min(0.36, Math.max(0.12, effectiveDuration * 0.4));
+      const wt = (activeTime - wordIndex * stagger) / enterDur;
+      const whipSide =
+        direction === 'right' ? 1 : direction === 'left' ? -1 : wordIndex % 2 === 0 ? -1 : 1;
       if (wt <= 0) {
         opacity = 0;
         offsetX = whipSide * fontSize * 2.9;
@@ -285,7 +323,7 @@ export function computeWordMotionTransform(params: {
       } else {
         const eased = easeOutExpo(wt);
         const springSkew = easeSpringOvershoot(Math.min(1, wt * 1.05));
-        opacity = easeOutCubic(Math.min(1, wt * 3.4));
+        opacity = easeOutCubic(Math.min(1, wt * 3.6));
         offsetX = whipSide * (1 - eased) * fontSize * 2.9;
         skewX = whipSide * (1 - springSkew) * 0.48;
       }
@@ -294,10 +332,10 @@ export function computeWordMotionTransform(params: {
 
     case 'typeCascade': {
       // Crisp domino wave stagger across words with energetic vertical hop
-      const revealSpan = Math.min(effectiveDuration * 0.62, safeCount * 0.2);
-      const stagger = safeCount > 1 ? revealSpan / (safeCount - 1) : 0;
-      const enterDur = Math.min(0.4, Math.max(0.22, effectiveDuration * 0.4));
-      const wt = (localTime - wordIndex * stagger) / enterDur;
+      const revealSpan = Math.min(effectiveDuration * 0.5, safeCount * 0.16);
+      const stagger = effStagger(safeCount > 1 ? revealSpan / (safeCount - 1) : 0);
+      const enterDur = Math.min(0.32, Math.max(0.12, effectiveDuration * 0.35));
+      const wt = (activeTime - wordIndex * stagger) / enterDur;
       if (wt <= 0) {
         opacity = 0;
         offsetY = -fontSize * 0.72;
@@ -305,7 +343,7 @@ export function computeWordMotionTransform(params: {
         scaleY = 0.76;
       } else {
         const eased = easeOutBack(wt, 1.9);
-        opacity = easeOutCubic(Math.min(1, wt * 3.0));
+        opacity = easeOutCubic(Math.min(1, wt * 3.2));
         offsetY = (1 - eased) * -fontSize * 0.72;
         const sc = 0.76 + 0.24 * Math.min(1.18, eased);
         scaleX = sc;
@@ -316,8 +354,8 @@ export function computeWordMotionTransform(params: {
 
     case 'driftExit': {
       // Airy lateral drift & scale-in paired with pronounced slow-decelerated exit
-      const enterDur = Math.min(0.44, Math.max(0.22, effectiveDuration * 0.36));
-      const enterT = Math.min(1, Math.max(0, localTime / enterDur));
+      const enterDur = Math.min(0.34, Math.max(0.12, effectiveDuration * 0.32));
+      const enterT = Math.min(1, Math.max(0, activeTime / enterDur));
       const easedEnter = easeOutQuint(enterT);
       opacity = easedEnter;
       offsetX = dirSign * (1 - easedEnter) * fontSize * 0.85;
