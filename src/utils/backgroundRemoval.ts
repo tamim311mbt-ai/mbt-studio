@@ -166,6 +166,10 @@ export async function removeImageBackgroundClientSide(
   });
 
   try {
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+      throw new Error('Background removal requires a browser environment.');
+    }
+
     const imglyModule = await import('@imgly/background-removal');
     const removeFn = imglyModule.removeBackground;
 

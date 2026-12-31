@@ -31,14 +31,14 @@ export default defineConfig(({command}) => {
     ],
     build: {
       rolldownOptions: {
-        external: ['onnxruntime-web/webgpu'],
+        external: ['onnxruntime-web', 'onnxruntime-web/webgpu', /^onnxruntime-web(\/.*)?$/],
       },
     },
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
-      exclude: ['onnxruntime-web/webgpu'],
+      exclude: ['onnxruntime-web', 'onnxruntime-web/webgpu'],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],
