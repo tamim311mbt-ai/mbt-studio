@@ -71,11 +71,7 @@ export interface CardDraft extends MediaTransformPrefs, BackgroundPrefs {
 }
 
 export interface VideoDraft extends MediaTransformPrefs, BackgroundPrefs {
-  scriptText: string;
   subtitleText: string;
-  voiceId: VoiceId;
-  voiceStyle: VoiceStyleChoice;
-  speakingRate: number; // 0.85 to 1.15
   syncOffsetMs: number; // -5000 to +5000 ms
   bassBoostDb: number; // 0 to 12 dB (120 Hz lowshelf)
   font: FontChoice;
@@ -231,11 +227,7 @@ export const DEFAULT_CARD_DRAFT: CardDraft = {
 };
 
 export const DEFAULT_VIDEO_DRAFT: VideoDraft = {
-  scriptText: '',
   subtitleText: '',
-  voiceId: 'Charon',
-  voiceStyle: 'documentary',
-  speakingRate: 1.0,
   syncOffsetMs: 0,
   bassBoostDb: 0,
   font: 'ador',
@@ -308,7 +300,7 @@ export interface GenerationJobResponse {
 }
 
 export interface BackgroundJobStatus {
-  id: 'reel-voice' | 'reel-export' | 'card-export';
+  id: 'reel-export' | 'card-export';
   targetMode: StudioMode;
   active: boolean;
   done: boolean;
@@ -316,4 +308,5 @@ export interface BackgroundJobStatus {
   compactText: string;
   isExportModalMinimized?: boolean;
 }
+
 

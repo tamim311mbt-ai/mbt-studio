@@ -20,8 +20,6 @@ import {
   type SurfaceChoice,
   type TextShadowMode,
   type VideoDraft,
-  type VoiceId,
-  type VoiceStyleChoice,
   type WordsPerChunk,
 } from '../types';
 import { surfaceToDefaultPresetId } from './backgroundEngine';
@@ -55,19 +53,6 @@ const LOGO_MODE_VALUES: ReadonlySet<string> = new Set<LogoSelectionMode>([
   'auto',
   'force-light-logo',
   'force-dark-logo',
-]);
-const VOICE_ID_VALUES: ReadonlySet<string> = new Set<VoiceId>([
-  'Charon',
-  'Fenrir',
-  'Orus',
-  'Puck',
-  'Kore',
-  'Aoede',
-]);
-const VOICE_STYLE_VALUES: ReadonlySet<string> = new Set<VoiceStyleChoice>([
-  'documentary',
-  'calm',
-  'energetic',
 ]);
 const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
 
@@ -248,10 +233,6 @@ export function loadVideoDraft(): VideoDraft {
     const parsed: unknown = JSON.parse(raw);
     if (!isRecord(parsed)) return { ...DEFAULT_VIDEO_DRAFT };
 
-    const rawScriptText =
-      typeof parsed.scriptText === 'string'
-        ? parsed.scriptText
-        : DEFAULT_VIDEO_DRAFT.scriptText;
     const rawSubtitleText =
       typeof parsed.subtitleText === 'string'
         ? parsed.subtitleText
@@ -261,20 +242,7 @@ export function loadVideoDraft(): VideoDraft {
       rawSubtitleText.includes('Every quiet step carries ==meaning== forward');
 
     return {
-      scriptText: isLegacyDemoSeed ? '' : rawScriptText,
       subtitleText: isLegacyDemoSeed ? '' : rawSubtitleText,
-      voiceId: VOICE_ID_VALUES.has(String(parsed.voiceId))
-        ? (parsed.voiceId as VoiceId)
-        : DEFAULT_VIDEO_DRAFT.voiceId,
-      voiceStyle: VOICE_STYLE_VALUES.has(String(parsed.voiceStyle))
-        ? (parsed.voiceStyle as VoiceStyleChoice)
-        : DEFAULT_VIDEO_DRAFT.voiceStyle,
-      speakingRate: clampNumber(
-        parsed.speakingRate,
-        0.85,
-        1.15,
-        DEFAULT_VIDEO_DRAFT.speakingRate
-      ),
       syncOffsetMs: clampNumber(
         parsed.syncOffsetMs,
         -5000,
@@ -324,13 +292,7 @@ export function loadVideoDraft(): VideoDraft {
 export function saveVideoDraft(draft: VideoDraft): void {
   try {
     const sanitized: VideoDraft = {
-      scriptText: draft.scriptText,
       subtitleText: draft.subtitleText,
-      voiceId: VOICE_ID_VALUES.has(draft.voiceId) ? draft.voiceId : DEFAULT_VIDEO_DRAFT.voiceId,
-      voiceStyle: VOICE_STYLE_VALUES.has(draft.voiceStyle)
-        ? draft.voiceStyle
-        : DEFAULT_VIDEO_DRAFT.voiceStyle,
-      speakingRate: clampNumber(draft.speakingRate, 0.85, 1.15, DEFAULT_VIDEO_DRAFT.speakingRate),
       syncOffsetMs: clampNumber(draft.syncOffsetMs, -5000, 5000, 0),
       bassBoostDb: clampNumber(draft.bassBoostDb, 0, 12, 0),
       font: draft.font,

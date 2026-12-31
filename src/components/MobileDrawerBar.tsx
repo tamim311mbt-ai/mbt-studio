@@ -28,6 +28,7 @@ interface MobileDrawerBarProps {
   activeTab: MobileTabId | null;
   onSelectTab: (tab: MobileTabId | null) => void;
   drawerTitle: string;
+  scriptLabel?: string;
   voiceLabel?: string;
   motionLabel?: string;
   children: ReactNode;
@@ -37,6 +38,7 @@ export function MobileDrawerBar({
   activeTab,
   onSelectTab,
   drawerTitle,
+  scriptLabel,
   voiceLabel,
   motionLabel,
   children,
@@ -83,11 +85,13 @@ export function MobileDrawerBar({
           const Icon = tab.icon;
           const active = activeTab === tab.id;
           const label =
-            tab.id === 'voice' && voiceLabel
-              ? voiceLabel
-              : tab.id === 'motion' && motionLabel
-                ? motionLabel
-                : tab.label;
+            tab.id === 'script' && scriptLabel
+              ? scriptLabel
+              : tab.id === 'voice' && voiceLabel
+                ? voiceLabel
+                : tab.id === 'motion' && motionLabel
+                  ? motionLabel
+                  : tab.label;
 
           return (
             <button

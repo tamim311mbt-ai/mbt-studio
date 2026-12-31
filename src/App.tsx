@@ -101,11 +101,9 @@ export default function App() {
     disabled: false,
   });
   const [bgJobs, setBgJobs] = useState<{
-    voice: BackgroundJobStatus | null;
     reelExport: BackgroundJobStatus | null;
     cardExport: BackgroundJobStatus | null;
   }>({
-    voice: null,
     reelExport: null,
     cardExport: null,
   });
@@ -119,9 +117,7 @@ export default function App() {
   const lastTouchRef = useRef<number>(Date.now());
   const hasAnyActiveJobRef = useRef(false);
 
-  const hasAnyActiveJob = Boolean(
-    bgJobs.voice?.active || bgJobs.reelExport?.active || bgJobs.cardExport?.active
-  );
+  const hasAnyActiveJob = Boolean(bgJobs.reelExport?.active || bgJobs.cardExport?.active);
 
   useEffect(() => {
     hasAnyActiveJobRef.current = hasAnyActiveJob;
@@ -157,16 +153,8 @@ export default function App() {
   }, []);
 
   const handleReelBgJobChange = useCallback(
-    (kind: 'voice' | 'export', job: BackgroundJobStatus | null) => {
-      setBgJobs((prev) =>
-        kind === 'voice'
-          ? prev.voice === job
-            ? prev
-            : { ...prev, voice: job }
-          : prev.reelExport === job
-            ? prev
-            : { ...prev, reelExport: job }
-      );
+    (_kind: 'export', job: BackgroundJobStatus | null) => {
+      setBgJobs((prev) => (prev.reelExport === job ? prev : { ...prev, reelExport: job }));
     },
     []
   );
@@ -386,7 +374,7 @@ export default function App() {
     ? exportState.label
     : exportState.label.replace(/\s+(PNG|Reel)$/i, '');
 
-  const visibleHeaderJobs = [bgJobs.voice, bgJobs.reelExport, bgJobs.cardExport].filter(
+  const visibleHeaderJobs = [bgJobs.reelExport, bgJobs.cardExport].filter(
     (job): job is BackgroundJobStatus =>
       Boolean(job && (job.targetMode !== mode || job.isExportModalMinimized))
   );
@@ -626,8 +614,6 @@ export default function App() {
             onRemoveLogo={logo.clearLogo}
             onRemoveLogoBackground={(slot) => void logo.removeLogoBackground(slot)}
             onRestoreOriginalLogo={(slot) => void logo.restoreOriginalLogo(slot)}
-            savedApiKey={savedApiKey}
-            onOpenSettings={() => setShowSettingsModal(true)}
             onRegisterExport={handleRegisterExport}
             onExportStateChange={handleExportStateChange}
             onBackgroundJobChange={handleReelBgJobChange}

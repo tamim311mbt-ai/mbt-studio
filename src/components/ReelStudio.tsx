@@ -4,39 +4,38 @@ import {
   useMemo,
   useRef,
   useState,
+  type ChangeEvent,
+  type ClipboardEvent,
   type DragEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import {
   AlertCircle,
   Download,
+  FileAudio,
   FileText,
-  KeyRound,
   Loader2,
-  Lock,
   Mic,
   MicOff,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Share2,
   Square,
   Trash2,
+  Upload,
   Video,
-  Volume2,
   Wand2,
   X,
 } from 'lucide-react';
 import type { ExportControlState } from '../App';
-import { SAMPLE_BENGALI_SCRIPTS } from '../data/sampleScripts';
 import { useCanvasMediaGestures } from '../hooks/useCanvasMediaGestures';
 import type { DualLogoAssets, DualLogoElements } from '../hooks/useLogoAsset';
 import { useMediaAsset } from '../hooks/useMediaAsset';
 import {
   MOTION_PRESET_OPTIONS,
-  VOICE_OPTIONS,
-  VOICE_STYLE_OPTIONS,
   type BackgroundJobStatus,
   type BackgroundPrefs,
   type FontChoice,
@@ -46,27 +45,19 @@ import {
   type MediaTransformPrefs,
   type MotionMode,
   type MotionPreset,
-  type StudioGenerationResponse,
   type SurfaceChoice,
   type VideoDraft,
-  type VoiceId,
-  type VoiceStyleChoice,
   type WordsPerChunk,
 } from '../types';
-import { runAutoHighlight } from '../utils/autoHighlight';
+import { decodeAudioBlobWithWebAudio } from '../utils/audioAnalysis';
+import { hasInlineHighlights, runAutoHighlight } from '../utils/autoHighlight';
 import type { BgRemovalProgress } from '../utils/backgroundRemoval';
 import { getCanvasFontFamily, waitForFontsReady } from '../utils/fonts';
 import { isSupportedMediaFile } from '../utils/mediaLayer';
-import { convertWavBase64ToMp3Blob } from '../utils/mp3Encoder';
 import { buildReelBursts, findActiveBurst } from '../utils/reelChunks';
 import { drawReelFrame, REEL_HEIGHT, REEL_WIDTH } from '../utils/reelRenderer';
 import { downloadBlob, shareOrDownloadBlob } from '../utils/share';
 import { formatShortClock } from '../utils/srtFormat';
-import {
-  generateVoiceAndCaptionsInBrowser,
-  isAbortError,
-  splitScriptIntoChunks,
-} from '../utils/standaloneGemini';
 import { formatTimeShort, parseSubtitles } from '../utils/subtitleParser';
 import { stripHighlightMarkers } from '../utils/textParser';
 import { BackgroundStudioPanel } from './BackgroundStudioPanel';
@@ -87,12 +78,19 @@ const WORDS_PER_CHUNK_OPTIONS: Array<{ value: WordsPerChunk; label: string }> = 
 ];
 
 const REEL_DRAWER_TITLES: Record<MobileTabId, string> = {
-  script: 'Script & Generate',
-  voice: 'Voiceover & Cues',
+  script: 'Subtitles & Cues',
+  voice: 'Audio Upload & Waveform',
   highlight: 'Highlights',
   motion: 'Timing & Motion',
-  media: 'Logo & Media',
+  media: 'Logo & Background',
 };
+
+const AUDIO_EXT_RE = /\.(mp3|wav|m4a|aac|ogg|oga|flac|opus|webm|weba)$/i;
+const SUBTITLE_EXT_RE = /\.(srt|vtt|txt|md)$/i;
+const FALLBACK_WAVEFORM_PEAKS = Array.from({ length: 72 }, (_, idx) => {
+  const wave = Math.sin(idx * 0.45) * 0.25 + Math.cos(idx * 0.21) * 0.2 + 0.45;
+  return Number(Math.max(0.14, Math.min(0.95, wave)).toFixed(3));
+});
 
 interface ReelStudioProps {
   isActive: boolean;
@@ -112,11 +110,9 @@ interface ReelStudioProps {
   onRemoveLogo: (slot: LogoSlot) => void;
   onRemoveLogoBackground: (slot: LogoSlot) => void;
   onRestoreOriginalLogo: (slot: LogoSlot) => void;
-  savedApiKey: string;
-  onOpenSettings: () => void;
   onRegisterExport: (fn: (() => void | Promise<void>) | null) => void;
   onExportStateChange: (state: ExportControlState) => void;
-  onBackgroundJobChange?: (kind: 'voice' | 'export', job: BackgroundJobStatus | null) => void;
+  onBackgroundJobChange?: (kind: 'export', job: BackgroundJobStatus | null) => void;
 }
 
 interface AudioGraph {
@@ -149,13 +145,17 @@ function mimeToExtension(mimeType: string): string {
   return mimeType.includes('mp4') ? 'mp4' : 'webm';
 }
 
-function base64ToBlob(base64: string, mimeType: string): Blob {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new Blob([bytes], { type: mimeType });
+function isAudioUploadFile(file: File): boolean {
+  return file.type.startsWith('audio/') || AUDIO_EXT_RE.test(file.name);
+}
+
+function isSubtitleUploadFile(file: File): boolean {
+  return (
+    SUBTITLE_EXT_RE.test(file.name) ||
+    file.type === 'text/plain' ||
+    file.type === 'text/vtt' ||
+    file.type === 'application/x-subrip'
+  );
 }
 
 export function ReelStudio({
@@ -176,8 +176,6 @@ export function ReelStudio({
   onRemoveLogo,
   onRemoveLogoBackground,
   onRestoreOriginalLogo,
-  savedApiKey,
-  onOpenSettings,
   onRegisterExport,
   onExportStateChange,
   onBackgroundJobChange,
@@ -185,11 +183,13 @@ export function ReelStudio({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const waveformRef = useRef<HTMLDivElement | null>(null);
+  const audioFileInputRef = useRef<HTMLInputElement | null>(null);
+  const subtitleFileInputRef = useRef<HTMLInputElement | null>(null);
   const draftRef = useRef(draft);
   const isActiveRef = useRef(isActive);
   const exportModalOpenRef = useRef(false);
   const lastRestoreSignalRef = useRef(restoreModalSignal);
-  const voiceAbortControllerRef = useRef<AbortController | null>(null);
+  const audioLoadIdRef = useRef(0);
 
   const audioGraphRef = useRef<AudioGraph | null>(null);
   const frequencyDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
@@ -203,18 +203,15 @@ export function ReelStudio({
   const recordingMimeRef = useRef<string>('video/webm');
   const isCancelledRef = useRef<boolean>(false);
 
-  const [sampleIndex, setSampleIndex] = useState(0);
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [generationProgress, setGenerationProgress] = useState('Generating voiceover...');
-  const [voiceCompactStatus, setVoiceCompactStatus] = useState('Reel Voice...');
-  const [isVoiceRetrying, setIsVoiceRetrying] = useState(false);
-  const [voiceDoneReady, setVoiceDoneReady] = useState(false);
-  const [generationError, setGenerationError] = useState<string | null>(null);
-  const [isEncodingMp3, setIsEncodingMp3] = useState(false);
-
-  const [voiceResult, setVoiceResult] = useState<StudioGenerationResponse | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [audioFileName, setAudioFileName] = useState<string | null>(null);
   const [audioDuration, setAudioDuration] = useState<number>(0);
+  const [waveformPeaks, setWaveformPeaks] = useState<number[]>([]);
+  const [isLoadingAudio, setIsLoadingAudio] = useState(false);
+  const [audioError, setAudioError] = useState<string | null>(null);
+
+  const [subtitleFileName, setSubtitleFileName] = useState<string | null>(null);
+  const [subtitleError, setSubtitleError] = useState<string | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -244,9 +241,6 @@ export function ReelStudio({
 
   useEffect(() => {
     isActiveRef.current = isActive;
-    if (isActive) {
-      setVoiceDoneReady(false);
-    }
   }, [isActive]);
 
   useEffect(() => {
@@ -317,32 +311,16 @@ export function ReelStudio({
         draft.wordsPerChunk,
         draft.motionMode,
         draft.motionPreset,
-        voiceResult?.cues,
+        undefined,
         audioDuration > 0 ? audioDuration : undefined
       ),
-    [
-      cues,
-      draft.wordsPerChunk,
-      draft.motionMode,
-      draft.motionPreset,
-      voiceResult?.cues,
-      audioDuration,
-    ]
+    [cues, draft.wordsPerChunk, draft.motionMode, draft.motionPreset, audioDuration]
   );
 
   const activeBurst = useMemo(
     () => findActiveBurst(bursts, currentTime + draft.syncOffsetMs / 1000),
     [bursts, currentTime, draft.syncOffsetMs]
   );
-
-  const scriptMetrics = useMemo(() => {
-    const trimmed = draft.scriptText.trim();
-    const words = trimmed ? trimmed.split(/\s+/).length : 0;
-    const chars = draft.scriptText.length;
-    const estSec = words > 0 ? Math.max(2, Math.round(words / 2.2)) : 0;
-    const parts = trimmed ? splitScriptIntoChunks(trimmed).length : 0;
-    return { words, chars, estSec, parts };
-  }, [draft.scriptText]);
 
   const cueEndDuration = useMemo(() => {
     if (cues.length === 0) return 0;
@@ -391,7 +369,8 @@ export function ReelStudio({
     logoPrefs,
   ]);
 
-  const clearGeneratedAudio = useCallback(() => {
+  const clearUploadedAudio = useCallback(() => {
+    audioLoadIdRef.current += 1;
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
@@ -402,8 +381,11 @@ export function ReelStudio({
       if (prev) URL.revokeObjectURL(prev);
       return null;
     });
-    setVoiceResult(null);
+    setAudioFileName(null);
     setAudioDuration(0);
+    setWaveformPeaks([]);
+    setIsLoadingAudio(false);
+    setAudioError(null);
     setCurrentTime(0);
     setIsPlaying(false);
     virtualElapsedRef.current = 0;
@@ -414,30 +396,39 @@ export function ReelStudio({
     });
   }, []);
 
+  const clearSubtitles = useCallback(() => {
+    updateField('subtitleText', '');
+    setSubtitleFileName(null);
+    setSubtitleError(null);
+    if (!audioUrl) {
+      setCurrentTime(0);
+      setIsPlaying(false);
+      virtualElapsedRef.current = 0;
+    }
+    setExportedVideo((prev) => {
+      if (prev) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+  }, [audioUrl, updateField]);
+
   // Wipe in-memory media on 15-minute auto-cleanup / explicit Reset trigger
   useEffect(() => {
     if (resetToken === 0) return;
-    if (voiceAbortControllerRef.current) {
-      voiceAbortControllerRef.current.abort();
-      voiceAbortControllerRef.current = null;
-    }
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       isCancelledRef.current = true;
       mediaRecorderRef.current.stop();
     }
-    clearGeneratedAudio();
-    setIsGenerating(false);
-    setIsVoiceRetrying(false);
-    setVoiceDoneReady(false);
+    clearUploadedAudio();
+    setSubtitleFileName(null);
+    setSubtitleError(null);
     setExportDoneReady(false);
-    setGenerationError(null);
     setIsRecording(false);
     setRecordingProgress(0);
     setExportModalOpen(false);
     setExportPhase('exporting');
     setExportError(null);
     setExportedFileName(null);
-  }, [resetToken, clearGeneratedAudio]);
+  }, [resetToken, clearUploadedAudio]);
 
   // Keep Object URLs in refs for guaranteed revocation on unmount
   const audioUrlRef = useRef<string | null>(null);
@@ -453,10 +444,6 @@ export function ReelStudio({
 
   useEffect(() => {
     return () => {
-      if (voiceAbortControllerRef.current) {
-        voiceAbortControllerRef.current.abort();
-        voiceAbortControllerRef.current = null;
-      }
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         isCancelledRef.current = true;
         mediaRecorderRef.current.stop();
@@ -668,136 +655,134 @@ export function ReelStudio({
     };
   }, [finishRecording]);
 
-  const handleCycleSample = () => {
-    const nextIdx = (sampleIndex + 1) % SAMPLE_BENGALI_SCRIPTS.length;
-    setSampleIndex(nextIdx);
-    updateField('scriptText', SAMPLE_BENGALI_SCRIPTS[nextIdx].content);
-    setGenerationError(null);
-    showFeedback(`Loaded sample: ${SAMPLE_BENGALI_SCRIPTS[nextIdx].title}`);
-  };
+  const handleSelectAudioFile = useCallback(
+    async (file: File) => {
+      if (isRecording) return;
+      if (!isAudioUploadFile(file)) {
+        setAudioError('Please select a valid audio file (MP3, WAV, M4A, AAC, OGG).');
+        return;
+      }
 
-  const handleCancelVoiceGeneration = useCallback(() => {
-    if (voiceAbortControllerRef.current) {
-      voiceAbortControllerRef.current.abort();
-    }
-  }, []);
+      const loadId = ++audioLoadIdRef.current;
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      }
 
-  const handleGenerateVoiceover = async () => {
-    if (isGenerating || isRecording) return;
-
-    const trimmedKey = savedApiKey.trim();
-    if (!trimmedKey) {
-      setGenerationError('Connect your Gemini API key in Settings before generating.');
-      return;
-    }
-
-    const trimmedScript = draftRef.current.scriptText.trim();
-    if (!trimmedScript) {
-      setGenerationError('Enter your Bengali narration script above to generate audio and captions.');
-      return;
-    }
-
-    // Capture and freeze the selected voice identity & delivery settings once before chunking.
-    const lockedVoiceSelection = Object.freeze({
-      voiceId: draftRef.current.voiceId,
-      voiceStyle: draftRef.current.voiceStyle,
-      speakingRate: draftRef.current.speakingRate,
-    });
-
-    if (voiceAbortControllerRef.current) {
-      voiceAbortControllerRef.current.abort();
-    }
-    const controller = new AbortController();
-    voiceAbortControllerRef.current = controller;
-
-    // Immediately clear all previous timed cues, subtitle text, audio buffer,
-    // waveform, and skipped counters before starting the new generation request.
-    clearGeneratedAudio();
-    const clearedDraft: VideoDraft = { ...draftRef.current, subtitleText: '' };
-    draftRef.current = clearedDraft;
-    onChange(clearedDraft);
-    stateRef.current = {
-      ...stateRef.current,
-      draft: clearedDraft,
-      bursts: [],
-      totalDuration: 0,
-      isPlaying: false,
-      audioUrl: null,
-    };
-
-    const totalEstParts = splitScriptIntoChunks(trimmedScript).length;
-    setIsGenerating(true);
-    setVoiceDoneReady(false);
-    setIsVoiceRetrying(false);
-    setVoiceCompactStatus(
-      totalEstParts > 1 ? `Reel Voice 1/${totalEstParts}...` : 'Reel Voice...'
-    );
-    setGenerationProgress(`Locked voice: ${lockedVoiceSelection.voiceId} · Synthesizing...`);
-    setGenerationError(null);
-
-    try {
-      const result = await generateVoiceAndCaptionsInBrowser(
-        trimmedScript,
-        trimmedKey,
-        setGenerationProgress,
-        lockedVoiceSelection,
-        {
-          signal: controller.signal,
-          onStatus: (info) => {
-            if (voiceAbortControllerRef.current !== controller) return;
-            setVoiceCompactStatus(info.compactLabel);
-            setIsVoiceRetrying(info.phase === 'retrying');
-          },
-        }
-      );
-
-      if (controller.signal.aborted) return;
-
-      const wavBlob = base64ToBlob(result.audioBase64, result.mimeType || 'audio/wav');
-      const nextUrl = URL.createObjectURL(wavBlob);
-
+      const nextUrl = URL.createObjectURL(file);
       setAudioUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
         return nextUrl;
       });
-      setVoiceResult(result);
-      setAudioDuration(result.durationMs / 1000);
+      setAudioFileName(file.name);
+      setAudioDuration(0);
+      setWaveformPeaks(FALLBACK_WAVEFORM_PEAKS);
+      setIsLoadingAudio(true);
+      setAudioError(null);
+      setCurrentTime(0);
+      setIsPlaying(false);
+      virtualElapsedRef.current = 0;
+      smoothLevelRef.current = 0;
       setExportedVideo((prev) => {
         if (prev) URL.revokeObjectURL(prev.url);
         return null;
       });
 
-      const nextSubtitleText = draftRef.current.autoHighlightOnUpload
-        ? runAutoHighlight(result.srt, { isSubtitleMode: true }).text
-        : result.srt;
+      try {
+        const metrics = await decodeAudioBlobWithWebAudio(file);
+        if (audioLoadIdRef.current !== loadId) return;
+        setWaveformPeaks(metrics.waveformPeaks);
+        setAudioDuration(metrics.durationSec);
+        showFeedback(`Loaded audio · ${formatShortClock(metrics.durationMs)}`);
+      } catch {
+        // Fallback: <audio onLoadedMetadata> still supplies exact duration for playback & export
+        if (audioLoadIdRef.current !== loadId) return;
+        setWaveformPeaks(FALLBACK_WAVEFORM_PEAKS);
+        showFeedback(`Loaded ${file.name}`);
+      } finally {
+        if (audioLoadIdRef.current === loadId) {
+          setIsLoadingAudio(false);
+        }
+      }
+    },
+    [isRecording, showFeedback]
+  );
 
-      updateField('subtitleText', nextSubtitleText);
-      if (!isActiveRef.current) {
-        setVoiceDoneReady(true);
+  const handleAudioInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (file) {
+      void handleSelectAudioFile(file);
+    }
+  };
+
+  const handleSelectSubtitleFile = useCallback(
+    async (file: File) => {
+      if (isRecording) return;
+      try {
+        const rawText = await file.text();
+        const check = parseSubtitles(rawText);
+        if (check.cues.length === 0) {
+          setSubtitleError(
+            'Could not find timed cues or subtitle lines in this file. Check the format and try again.'
+          );
+          return;
+        }
+
+        const nextText =
+          draftRef.current.autoHighlightOnUpload && !hasInlineHighlights(rawText)
+            ? runAutoHighlight(rawText, { isSubtitleMode: true }).text
+            : rawText;
+
+        updateField('subtitleText', nextText);
+        setSubtitleFileName(file.name);
+        setSubtitleError(null);
+        setExportedVideo((prev) => {
+          if (prev) URL.revokeObjectURL(prev.url);
+          return null;
+        });
+        showFeedback(`Loaded ${file.name} · ${check.cues.length} cues`);
+      } catch {
+        setSubtitleError('Could not read the selected subtitle file.');
       }
-      const partCount = splitScriptIntoChunks(trimmedScript).length;
+    },
+    [isRecording, showFeedback, updateField]
+  );
+
+  const handleSubtitleInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (file) {
+      void handleSelectSubtitleFile(file);
+    }
+  };
+
+  const handleSubtitlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = event.clipboardData.getData('text/plain');
+    if (!draftRef.current.autoHighlightOnUpload || !pasted.trim()) return;
+    if (hasInlineHighlights(pasted)) return;
+
+    const el = event.currentTarget;
+    const current = draftRef.current.subtitleText;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const nextText = current.slice(0, start) + pasted + current.slice(end);
+    if (hasInlineHighlights(nextText)) return;
+
+    const isReplacingAll = start === 0 && end === current.length;
+    const wordCount = pasted.trim().split(/\s+/).length;
+    if (!isReplacingAll && current.trim().length > 0 && wordCount < 2) return;
+
+    event.preventDefault();
+    const result = runAutoHighlight(nextText, { isSubtitleMode: true });
+    updateField('subtitleText', result.text);
+    setSubtitleError(null);
+    if (result.highlightedCount > 0) {
       showFeedback(
-        partCount > 1
-          ? `Generated ${formatShortClock(result.durationMs)} (${partCount} parts) · ${result.cues.length} cues`
-          : `Generated ${formatShortClock(result.durationMs)} voiceover · ${result.cues.length} cues`
+        `Auto-highlighted ${result.highlightedCount} ${
+          result.highlightedCount === 1 ? 'word' : 'words'
+        }`
       );
-    } catch (err: unknown) {
-      if (isAbortError(err)) {
-        setGenerationError(null);
-        showFeedback('Voice generation cancelled');
-      } else {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'An unexpected error occurred while generating voiceover.';
-        setGenerationError(msg);
-      }
-    } finally {
-      if (voiceAbortControllerRef.current === controller) {
-        voiceAbortControllerRef.current = null;
-        setIsGenerating(false);
-        setIsVoiceRetrying(false);
-      }
     }
   };
 
@@ -815,35 +800,13 @@ export function ReelStudio({
     );
   };
 
-  const handleDownloadMp3 = async () => {
-    if (!voiceResult?.audioBase64 || isEncodingMp3) return;
-    setIsEncodingMp3(true);
-    setGenerationError(null);
-    try {
-      const mp3Blob = await convertWavBase64ToMp3Blob(
-        voiceResult.audioBase64,
-        voiceResult.sampleRate,
-        voiceResult.channels,
-        draftRef.current.bassBoostDb
-      );
-      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-      downloadBlob(mp3Blob, `mbt-voiceover-${stamp}.mp3`);
-      showFeedback('Saved 128 kbps MP3');
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Could not encode MP3.';
-      setGenerationError(msg);
-    } finally {
-      setIsEncodingMp3(false);
-    }
-  };
-
   const handleDownloadSrt = () => {
     const cleanSrt = stripHighlightMarkers(draftRef.current.subtitleText).trim();
     if (!cleanSrt) return;
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
     downloadBlob(
       new Blob([cleanSrt], { type: 'text/plain;charset=utf-8' }),
-      `mbt-captions-${stamp}.srt`
+      `mbt-subtitles-${stamp}.srt`
     );
     showFeedback('Saved UTF-8 .SRT');
   };
@@ -857,7 +820,13 @@ export function ReelStudio({
     event.preventDefault();
     setIsCanvasDropActive(false);
     const file = event.dataTransfer.files?.[0];
-    if (file && isSupportedMediaFile(file)) {
+    if (!file) return;
+
+    if (isAudioUploadFile(file)) {
+      void handleSelectAudioFile(file);
+    } else if (isSubtitleUploadFile(file)) {
+      void handleSelectSubtitleFile(file);
+    } else if (isSupportedMediaFile(file)) {
       void media.selectFile(file);
       showFeedback(`Added ${file.name}`);
     }
@@ -928,9 +897,9 @@ export function ReelStudio({
     if (totalDuration <= 0 && !audioUrl && bursts.length === 0) {
       setExportModalOpen(true);
       setExportPhase('error');
-      setExportStatusLabel('ভয়েস ও ক্যাপশন নেই');
-      setExportError('রিল এক্সপোর্ট করার আগে আপনার স্ক্রিপ্ট থেকে ভয়েস ও ক্যাপশন তৈরি করুন।');
-      showFeedback('Generate voiceover and captions first');
+      setExportStatusLabel('অডিও বা সাবটাইটেল নেই');
+      setExportError('রিল এক্সপোর্ট করার আগে অডিও এবং/অথবা সাবটাইটেল ফাইল আপলোড করুন।');
+      showFeedback('Upload audio or subtitles first');
       return;
     }
 
@@ -1076,7 +1045,7 @@ export function ReelStudio({
       setCurrentTime(0);
       setIsPlaying(true);
     }
-  }, [audioUrl, ensureAudioGraph, finishRecording, isRecording, media.mediaElement, showFeedback]);
+  }, [audioUrl, bursts.length, ensureAudioGraph, finishRecording, isRecording, media.mediaElement, showFeedback, totalDuration]);
 
   const handleCancelRecording = useCallback(() => {
     isCancelledRef.current = true;
@@ -1122,9 +1091,9 @@ export function ReelStudio({
     onExportStateChange({
       label: isRecording ? `Exporting · ${Math.round(recordingProgress)}%` : 'Export Reel',
       busy: isRecording,
-      disabled: isGenerating || isRecording,
+      disabled: isRecording,
     });
-  }, [isActive, isGenerating, isRecording, onExportStateChange, recordingProgress]);
+  }, [isActive, isRecording, onExportStateChange, recordingProgress]);
 
   useEffect(() => {
     if (restoreModalSignal === lastRestoreSignalRef.current) return;
@@ -1134,30 +1103,6 @@ export function ReelStudio({
       setExportDoneReady(false);
     }
   }, [restoreModalSignal, isRecording, exportedVideo, exportError]);
-
-  useEffect(() => {
-    if (!onBackgroundJobChange) return;
-    if (isGenerating) {
-      onBackgroundJobChange('voice', {
-        id: 'reel-voice',
-        targetMode: 'video',
-        active: true,
-        done: false,
-        retrying: isVoiceRetrying,
-        compactText: voiceCompactStatus,
-      });
-    } else if (voiceDoneReady) {
-      onBackgroundJobChange('voice', {
-        id: 'reel-voice',
-        targetMode: 'video',
-        active: false,
-        done: true,
-        compactText: 'Reel Voice ✓',
-      });
-    } else {
-      onBackgroundJobChange('voice', null);
-    }
-  }, [onBackgroundJobChange, isGenerating, isVoiceRetrying, voiceCompactStatus, voiceDoneReady]);
 
   useEffect(() => {
     if (!onBackgroundJobChange) return;
@@ -1189,82 +1134,50 @@ export function ReelStudio({
       ? '"Ador Noirrit Custom", "Ador Noirrit", "Li Ador Noirrit", "Anek Bangla", "Hind Siliguri", sans-serif'
       : '"Hind Siliguri", "Anek Bangla", sans-serif';
 
-  // Modular Panel Sections (shared cleanly between Desktop docks and Mobile drawers)
-  const scriptSection = (
+  // Section 1: Audio Upload + Waveform Scrubber + 120 Hz Bass Boost
+  const audioUploadSection = (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <label htmlFor="reel-script-text" className="text-sm font-semibold text-[#1F2937]">
-          Narration Script
-        </label>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={handleCycleSample}
-            className="h-7 px-2.5 rounded-lg border border-[#EAB308] bg-white text-[11px] font-medium text-[#1F2937] hover:bg-[#FEF9C3] cursor-pointer whitespace-nowrap"
-          >
-            Sample
-          </button>
-          <button
-            type="button"
-            onClick={() => updateField('scriptText', '')}
-            aria-label="Clear script"
-            className="h-7 w-7 rounded-lg border border-[#FDE047] bg-white text-[#4B5563] inline-flex items-center justify-center hover:border-red-300 hover:bg-red-50 hover:text-red-700 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      <textarea
-        id="reel-script-text"
-        value={draft.scriptText}
-        onChange={(e) => updateField('scriptText', e.target.value)}
-        rows={7}
-        placeholder="এখানে আপনার বাংলা বা মিশ্র স্ক্রিপ্ট লিখুন বা পেস্ট করুন..."
-        style={{
-          fontFamily,
-          fontWeight: draft.fontWeight === 'bold' ? 700 : 400,
-        }}
-        className="w-full rounded-xl border border-[#FDE047] bg-white px-3.5 py-2.5 text-[14px] leading-relaxed text-[#1F2937] placeholder:text-slate-400 focus:outline-none focus:border-[#EAB308] focus:ring-2 focus:ring-[#EAB308]/30 resize-y"
-      />
-
-      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-[#4B5563] font-mono tabular-nums">
-        <span>
-          {scriptMetrics.words}w · ~{formatShortClock(scriptMetrics.estSec * 1000)}
-          {scriptMetrics.parts > 1 ? ` · ${scriptMetrics.parts} parts` : ''}
-        </span>
-        <span>{savedApiKey ? 'API Connected' : 'No API Key'}</span>
-      </div>
-
-      {!savedApiKey && !generationError && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-[#EAB308] bg-[#FFFBEB] px-3 py-2 text-xs text-[#713F12]">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <KeyRound className="w-3.5 h-3.5 text-[#B45309] shrink-0" />
-            <span className="truncate">Connect Gemini API key</span>
+        <span className="text-sm font-semibold text-[#1F2937]">Audio Track</span>
+        {audioUrl ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => audioFileInputRef.current?.click()}
+              disabled={isRecording}
+              className="h-7 px-2.5 rounded-lg border border-[#EAB308] bg-white hover:bg-[#FEF9C3] disabled:opacity-50 text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className="w-3 h-3 text-[#854D0E]" />
+              <span>Replace</span>
+            </button>
+            <button
+              type="button"
+              onClick={clearUploadedAudio}
+              disabled={isRecording}
+              aria-label="Clear uploaded audio"
+              className="h-7 w-7 rounded-lg border border-[#FDE047] bg-white text-[#4B5563] inline-flex items-center justify-center hover:border-red-300 hover:bg-red-50 hover:text-red-700 disabled:opacity-50 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="h-7 px-2.5 rounded-lg bg-[#1F2937] hover:bg-[#374151] text-[#FEFCE8] font-semibold cursor-pointer whitespace-nowrap shrink-0"
-          >
-            Settings
-          </button>
-        </div>
-      )}
+        ) : (
+          <span className="text-[11px] text-[#713F12]/80 font-mono">MP3 · WAV · M4A</span>
+        )}
+      </div>
 
-      {generationError && (
+      {audioError && (
         <div
           role="alert"
           className="flex items-start justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800"
         >
           <div className="flex items-start gap-1.5 min-w-0">
             <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0 mt-0.5" />
-            <span className="break-words">{generationError}</span>
+            <span className="break-words">{audioError}</span>
           </div>
           <button
             type="button"
-            onClick={() => setGenerationError(null)}
-            aria-label="Dismiss error"
+            onClick={() => setAudioError(null)}
+            aria-label="Dismiss audio error"
             className="text-red-600 hover:text-red-800 cursor-pointer shrink-0"
           >
             <X className="w-3.5 h-3.5" />
@@ -1272,166 +1185,43 @@ export function ReelStudio({
         </div>
       )}
 
-      {/* Locked Single-Speaker Voice Identity & Pace */}
-      <div className="rounded-xl border border-[#FDE047] bg-[#FEF9C3]/65 p-2.5 space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold text-[#1F2937] inline-flex items-center gap-1">
-            <Lock className="w-3 h-3 text-[#854D0E]" />
-            <span>Voice Identity</span>
-          </span>
-          <span className="text-[10px] font-medium text-[#713F12] whitespace-nowrap">
-            {isGenerating ? `Locked: ${draft.voiceId}` : 'Single-Speaker Lock'}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-1.5">
-          <select
-            aria-label="Voice speaker"
-            value={draft.voiceId}
-            disabled={isGenerating || isRecording}
-            onChange={(e) => updateField('voiceId', e.target.value as VoiceId)}
-            className="h-8 w-full min-w-0 rounded-lg border border-[#EAB308]/80 bg-white px-2 text-xs font-medium text-[#1F2937] focus:outline-none focus:border-[#854D0E] disabled:opacity-60 cursor-pointer"
-          >
-            {VOICE_OPTIONS.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.label} ({v.tag})
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Voice style"
-            value={draft.voiceStyle}
-            disabled={isGenerating || isRecording}
-            onChange={(e) => updateField('voiceStyle', e.target.value as VoiceStyleChoice)}
-            className="h-8 w-full min-w-0 rounded-lg border border-[#EAB308]/80 bg-white px-2 text-xs font-medium text-[#1F2937] focus:outline-none focus:border-[#854D0E] disabled:opacity-60 cursor-pointer"
-          >
-            {VOICE_STYLE_OPTIONS.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <label
-            htmlFor="reel-voice-rate"
-            className="text-[11px] font-medium text-[#4B5563] whitespace-nowrap"
-          >
-            Pace
-          </label>
-          <input
-            id="reel-voice-rate"
-            type="range"
-            min={0.85}
-            max={1.15}
-            step={0.05}
-            value={draft.speakingRate}
-            disabled={isGenerating || isRecording}
-            onChange={(e) => updateField('speakingRate', Number(e.target.value))}
-            className="studio-slider flex-1 disabled:opacity-60"
-          />
-          <span className="font-mono text-[11px] text-[#713F12] tabular-nums whitespace-nowrap">
-            {draft.speakingRate.toFixed(2)}x
-          </span>
-        </div>
-      </div>
-
-      <div className="flex items-stretch gap-2">
-        <button
-          type="button"
-          onClick={() => void handleGenerateVoiceover()}
-          disabled={isGenerating || isRecording}
-          className="flex-1 min-h-10 py-2 px-4 rounded-xl bg-[#1F2937] hover:bg-[#374151] disabled:opacity-60 disabled:cursor-not-allowed text-[#FEFCE8] text-xs font-semibold inline-flex items-center justify-center gap-2 text-center leading-snug transition-colors cursor-pointer"
-        >
-          {isGenerating ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin text-[#FDE047] shrink-0" />
-              <span>{generationProgress}</span>
-            </>
-          ) : (
-            <>
-              <Volume2 className="w-4 h-4 text-[#FDE047] shrink-0" />
-              <span>Generate Voice &amp; Captions</span>
-            </>
-          )}
-        </button>
-        {isGenerating && (
-          <button
-            type="button"
-            onClick={handleCancelVoiceGeneration}
-            aria-label="Cancel voice generation"
-            className="min-h-10 px-3 rounded-xl border border-red-300 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 inline-flex items-center justify-center cursor-pointer whitespace-nowrap shrink-0"
-          >
-            Cancel
-          </button>
-        )}
-      </div>
-    </div>
-  );
-
-  const voiceAndCuesSection = (
-    <div className="space-y-4">
-      {voiceResult && audioUrl ? (
-        <div className="space-y-3 rounded-xl border border-[#FDE047] bg-white/80 p-3">
+      {audioUrl ? (
+        <div className="space-y-3 rounded-xl border border-[#FDE047] bg-white/85 p-3">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-[#1F2937] tabular-nums">
-              Voiceover ({voiceResult.voiceId ?? draft.voiceId}) ·{' '}
-              {formatShortClock(voiceResult.durationMs)}
-            </span>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => void handleDownloadMp3()}
-                disabled={isEncodingMp3}
-                className="h-7 px-2 rounded-lg border border-[#EAB308] bg-white hover:bg-[#FEF9C3] text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-              >
-                {isEncodingMp3 ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                ) : (
-                  <Download className="w-3 h-3 text-[#854D0E]" />
-                )}
-                <span>MP3</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadSrt}
-                className="h-7 px-2 rounded-lg border border-[#EAB308] bg-white hover:bg-[#FEF9C3] text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-              >
-                <FileText className="w-3 h-3 text-[#854D0E]" />
-                <span>SRT</span>
-              </button>
-              <button
-                type="button"
-                onClick={clearGeneratedAudio}
-                aria-label="Clear generated audio"
-                className="h-7 w-7 rounded-lg border border-[#FDE047] bg-white text-[#4B5563] inline-flex items-center justify-center hover:border-red-300 hover:bg-red-50 hover:text-red-700 cursor-pointer"
-              >
-                <Trash2 className="w-3 h-3" />
-              </button>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <FileAudio className="w-3.5 h-3.5 text-[#854D0E] shrink-0" />
+              <span className="font-semibold text-[#1F2937] truncate">
+                {audioFileName ?? 'Uploaded Audio'}
+              </span>
             </div>
+            <span className="font-mono text-[11px] text-[#713F12] tabular-nums shrink-0 inline-flex items-center gap-1">
+              {isLoadingAudio && <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>{audioDuration > 0 ? formatShortClock(audioDuration * 1000) : '00:00'}</span>
+            </span>
           </div>
 
           <div
             ref={waveformRef}
             onClick={handleWaveformClick}
             role="presentation"
+            title="Click to seek audio"
             className="h-10 flex items-center gap-[2px] cursor-pointer select-none"
           >
-            {voiceResult.waveformPeaks.map((peak, idx) => {
-              const barPos = idx / voiceResult.waveformPeaks.length;
-              const played = barPos <= progressRatio;
-              return (
-                <div
-                  key={idx}
-                  className={`flex-1 rounded-full transition-colors duration-75 ${
-                    played ? 'bg-[#854D0E]' : 'bg-[#FDE047]'
-                  }`}
-                  style={{ height: `${Math.max(14, Math.round(peak * 100))}%` }}
-                />
-              );
-            })}
+            {(waveformPeaks.length > 0 ? waveformPeaks : FALLBACK_WAVEFORM_PEAKS).map(
+              (peak, idx, arr) => {
+                const barPos = idx / arr.length;
+                const played = barPos <= progressRatio;
+                return (
+                  <div
+                    key={idx}
+                    className={`flex-1 rounded-full transition-colors duration-75 ${
+                      played ? 'bg-[#854D0E]' : 'bg-[#FDE047]'
+                    }`}
+                    style={{ height: `${Math.max(14, Math.round(peak * 100))}%` }}
+                  />
+                );
+              }
+            )}
           </div>
 
           <div className="space-y-1 pt-2 border-t border-[#FDE047]/70">
@@ -1467,54 +1257,166 @@ export function ReelStudio({
           </div>
         </div>
       ) : (
-        <p className="text-xs text-[#713F12]/80">
-          {isGenerating
-            ? 'Previous captions cleared. Generating new voiceover and timed cues...'
-            : 'Generate a voiceover from your script to unlock waveform scrubbing, MP3/SRT download, and 120 Hz bass boost.'}
-        </p>
+        <button
+          type="button"
+          onClick={() => audioFileInputRef.current?.click()}
+          disabled={isRecording}
+          className="w-full rounded-xl border border-dashed border-[#EAB308] bg-white/85 hover:bg-[#FEF9C3]/75 px-4 py-3.5 text-left flex items-center gap-3 transition-colors cursor-pointer disabled:opacity-50"
+        >
+          <div className="w-9 h-9 rounded-lg bg-[#FEF9C3] border border-[#FDE047] flex items-center justify-center shrink-0">
+            <Upload className="w-4 h-4 text-[#854D0E]" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <span className="text-xs font-semibold text-[#1F2937] block">Upload Audio</span>
+            <span className="text-[11px] text-[#713F12]/80 block truncate">
+              Select MP3, WAV, M4A, or OGG voiceover
+            </span>
+          </div>
+        </button>
+      )}
+    </div>
+  );
+
+  // Section 2: Subtitle Upload (.SRT, .VTT, or Timed Lines) + Editable Timed Text
+  const subtitleUploadSection = (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <label htmlFor="reel-subtitle-text" className="text-sm font-semibold text-[#1F2937]">
+          Subtitles
+        </label>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => subtitleFileInputRef.current?.click()}
+            disabled={isRecording}
+            className="h-7 px-2.5 rounded-lg border border-[#EAB308] bg-white hover:bg-[#FEF9C3] disabled:opacity-50 text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <Upload className="w-3 h-3 text-[#854D0E]" />
+            <span>{subtitleFileName || draft.subtitleText.trim() ? 'Replace' : 'Upload Subtitle'}</span>
+          </button>
+          {draft.subtitleText.trim() && (
+            <button
+              type="button"
+              onClick={handleDownloadSrt}
+              title="Export edited subtitles as .SRT"
+              className="h-7 px-2 rounded-lg border border-[#EAB308] bg-white hover:bg-[#FEF9C3] text-[11px] font-medium text-[#1F2937] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3 h-3 text-[#854D0E]" />
+              <span>SRT</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={clearSubtitles}
+            disabled={isRecording || (!draft.subtitleText && !subtitleFileName)}
+            aria-label="Clear subtitles"
+            className="h-7 w-7 rounded-lg border border-[#FDE047] bg-white text-[#4B5563] inline-flex items-center justify-center hover:border-red-300 hover:bg-red-50 hover:text-red-700 disabled:opacity-45 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {subtitleError && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800"
+        >
+          <div className="flex items-start gap-1.5 min-w-0">
+            <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0 mt-0.5" />
+            <span className="break-words">{subtitleError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSubtitleError(null)}
+            aria-label="Dismiss subtitle error"
+            className="text-red-600 hover:text-red-800 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       )}
 
-      {bursts.length > 0 && (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2 text-xs text-[#4B5563]">
-            <span className="font-semibold text-[#1F2937]">
-              {draft.wordsPerChunk === 'auto' ? 'Timed Cues' : 'Word Bursts'}
-            </span>
-            <span className="tabular-nums">
-              {bursts.length} items
-              {skippedPunctuationCount > 0 ? ` · ${skippedPunctuationCount} skipped` : ''}
-            </span>
-          </div>
-          <div className="divide-y divide-[#FDE047]/70 border-t border-b border-[#FDE047] max-h-[240px] overflow-y-auto">
-            {bursts.map((burst) => {
-              const active = activeBurst?.id === burst.id;
-              return (
-                <button
-                  key={burst.id}
-                  type="button"
-                  onClick={() => {
-                    const safeOffset = Math.min(0.015, (burst.endSec - burst.startSec) * 0.2);
-                    handleSeek(Math.max(0, burst.startSec - draft.syncOffsetMs / 1000 + safeOffset));
-                  }}
-                  className={`w-full py-2 px-1.5 text-left flex items-baseline justify-between gap-2 transition-colors cursor-pointer ${
-                    active ? 'bg-[#FEF08A]/80' : 'hover:bg-[#FEF9C3]'
+      <textarea
+        id="reel-subtitle-text"
+        value={draft.subtitleText}
+        onChange={(e) => {
+          updateField('subtitleText', e.target.value);
+          if (subtitleError) setSubtitleError(null);
+        }}
+        onPaste={handleSubtitlePaste}
+        rows={7}
+        placeholder={
+          'এখানে .srt / .vtt ফাইল আপলোড করুন অথবা টাইমস্ট্যাম্পসহ সাবটাইটেল পেস্ট করুন...\n\nউদাহরণ:\n00:00:00,000 --> 00:00:02,500\nপ্রথম লাইন এখানে লিখুন'
+        }
+        style={{
+          fontFamily,
+          fontWeight: draft.fontWeight === 'bold' ? 700 : 400,
+        }}
+        className="w-full rounded-xl border border-[#FDE047] bg-white px-3.5 py-2.5 text-[13px] leading-relaxed text-[#1F2937] placeholder:text-slate-400 focus:outline-none focus:border-[#EAB308] focus:ring-2 focus:ring-[#EAB308]/30 resize-y"
+      />
+
+      <div className="flex items-center justify-between gap-2 text-[11px] text-[#4B5563] font-mono tabular-nums">
+        <span className="truncate flex items-center gap-1">
+          <FileText className="w-3 h-3 text-[#854D0E] shrink-0" />
+          <span className="truncate">
+            {subtitleFileName ? subtitleFileName : '.SRT · .VTT · Timed Lines'}
+          </span>
+        </span>
+        <span className="shrink-0">
+          {cues.length} {cues.length === 1 ? 'cue' : 'cues'}
+        </span>
+      </div>
+    </div>
+  );
+
+  // Section 3: Parsed Timed Cues / Word Bursts List
+  const timedCuesSection = (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2 text-xs text-[#4B5563]">
+        <span className="font-semibold text-[#1F2937]">
+          {draft.wordsPerChunk === 'auto' ? 'Timed Cues' : 'Word Bursts'}
+        </span>
+        <span className="tabular-nums">
+          {bursts.length} items
+          {skippedPunctuationCount > 0 ? ` · ${skippedPunctuationCount} skipped` : ''}
+        </span>
+      </div>
+
+      {bursts.length > 0 ? (
+        <div className="divide-y divide-[#FDE047]/70 border-t border-b border-[#FDE047] max-h-[240px] overflow-y-auto">
+          {bursts.map((burst) => {
+            const active = activeBurst?.id === burst.id;
+            return (
+              <button
+                key={burst.id}
+                type="button"
+                onClick={() => {
+                  const safeOffset = Math.min(0.015, (burst.endSec - burst.startSec) * 0.2);
+                  handleSeek(Math.max(0, burst.startSec - draft.syncOffsetMs / 1000 + safeOffset));
+                }}
+                className={`w-full py-2 px-1.5 text-left flex items-baseline justify-between gap-2 transition-colors cursor-pointer ${
+                  active ? 'bg-[#FEF08A]/80' : 'hover:bg-[#FEF9C3]'
+                }`}
+              >
+                <span className="font-mono text-[11px] text-[#713F12] tabular-nums shrink-0">
+                  {formatTimeShort(burst.startSec)}
+                </span>
+                <span
+                  className={`flex-1 text-xs truncate ${
+                    active ? 'text-[#1F2937] font-semibold' : 'text-[#4B5563]'
                   }`}
                 >
-                  <span className="font-mono text-[11px] text-[#713F12] tabular-nums shrink-0">
-                    {formatTimeShort(burst.startSec)}
-                  </span>
-                  <span
-                    className={`flex-1 text-xs truncate ${
-                      active ? 'text-[#1F2937] font-semibold' : 'text-[#4B5563]'
-                    }`}
-                  >
-                    {burst.text}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                  {burst.text}
+                </span>
+              </button>
+            );
+          })}
         </div>
+      ) : (
+        <p className="text-xs text-[#713F12]/80">
+          Upload an `.srt`, `.vtt`, or timed text file to inspect cues and jump directly to any timestamp.
+        </p>
       )}
     </div>
   );
@@ -1823,9 +1725,21 @@ export function ReelStudio({
   const renderMobileDrawerContent = () => {
     switch (mobileTab) {
       case 'script':
-        return scriptSection;
+        return (
+          <div className="space-y-5">
+            {subtitleUploadSection}
+            <hr className="border-[#FDE047]/80" />
+            {timedCuesSection}
+          </div>
+        );
       case 'voice':
-        return voiceAndCuesSection;
+        return (
+          <div className="space-y-5">
+            {audioUploadSection}
+            <hr className="border-[#FDE047]/80" />
+            {timedCuesSection}
+          </div>
+        );
       case 'highlight':
         return highlightSection;
       case 'motion':
@@ -1839,6 +1753,22 @@ export function ReelStudio({
 
   return (
     <section className="h-full w-full max-w-full min-h-0 min-w-0 flex flex-col lg:grid lg:grid-cols-[minmax(260px,320px)_minmax(0,1fr)_minmax(280px,340px)] xl:grid-cols-[minmax(280px,340px)_minmax(0,1fr)_minmax(300px,360px)] overflow-hidden">
+      {/* Shared Hidden File Inputs for Audio & Subtitle Upload */}
+      <input
+        ref={audioFileInputRef}
+        type="file"
+        accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.webm"
+        onChange={handleAudioInputChange}
+        className="hidden"
+      />
+      <input
+        ref={subtitleFileInputRef}
+        type="file"
+        accept=".srt,.vtt,.txt,.md,text/plain,text/vtt,application/x-subrip"
+        onChange={handleSubtitleInputChange}
+        className="hidden"
+      />
+
       <audio
         ref={audioRef}
         src={audioUrl ?? undefined}
@@ -1857,11 +1787,13 @@ export function ReelStudio({
         className="hidden"
       />
 
-      {/* Desktop Left Dock: Text-Only Script, Voice Generation, Waveform & Timed Cues */}
+      {/* Desktop Left Dock: Audio Upload + Subtitle Upload & Timed Cues */}
       <aside className="hidden lg:flex lg:flex-col min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain border-r border-[#FDE047] bg-[#FFFBEB]/85 p-5 space-y-5">
-        {scriptSection}
+        {audioUploadSection}
         <hr className="border-[#FDE047]/80" />
-        {voiceAndCuesSection}
+        {subtitleUploadSection}
+        <hr className="border-[#FDE047]/80" />
+        {timedCuesSection}
       </aside>
 
       {/* Center Live 9:16 Stage (Desktop Center Column & Mobile Pinned Preview) */}
@@ -2010,6 +1942,8 @@ export function ReelStudio({
         activeTab={mobileTab}
         onSelectTab={setMobileTab}
         drawerTitle={mobileTab ? REEL_DRAWER_TITLES[mobileTab] : ''}
+        scriptLabel="Subtitles"
+        voiceLabel="Audio"
       >
         {renderMobileDrawerContent()}
       </MobileDrawerBar>
@@ -2022,7 +1956,7 @@ export function ReelStudio({
         progress={recordingProgress}
         statusLabel={exportStatusLabel}
         errorMessage={exportError}
-        sourceText={draft.scriptText || draft.subtitleText}
+        sourceText={draft.subtitleText}
         fileName={exportedFileName}
         onDownloadAgain={handleDownloadVideo}
         onShare={handleShareVideo}
