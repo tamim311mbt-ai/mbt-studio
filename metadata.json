@@ -2,5 +2,5 @@
   "name": "Katha Studio",
   "description": "High-resolution Bengali and mixed-language 1:1 caption card and kinetic typography reel studio.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

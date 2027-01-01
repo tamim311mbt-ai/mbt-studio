@@ -55,10 +55,10 @@ import type { BgRemovalProgress } from '../utils/backgroundRemoval';
 import { getCanvasFontFamily, waitForFontsReady } from '../utils/fonts';
 import { isSupportedMediaFile } from '../utils/mediaLayer';
 import { buildReelBursts, findActiveBurst } from '../utils/reelChunks';
+import { exportReelVideoDeterministic } from '../utils/reelExporter';
 import { drawReelFrame, REEL_HEIGHT, REEL_WIDTH } from '../utils/reelRenderer';
 import { downloadBlob, shareOrDownloadBlob } from '../utils/share';
-import { formatShortClock } from '../utils/srtFormat';
-import { formatTimeShort, parseSubtitles } from '../utils/subtitleParser';
+import { formatShortClock, formatTimeShort, parseSubtitles } from '../utils/subtitleParser';
 import { stripHighlightMarkers } from '../utils/textParser';
 import { BackgroundStudioPanel } from './BackgroundStudioPanel';
 import { ExportProgressModal, type ExportModalPhase } from './ExportProgressModal';
@@ -124,25 +124,11 @@ interface AudioGraph {
   destination: MediaStreamAudioDestinationNode;
 }
 
-function pickSupportedVideoMimeType(): string {
-  if (typeof MediaRecorder === 'undefined') return '';
-  const candidates = [
-    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-    'video/mp4',
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm',
-  ];
-  for (const mime of candidates) {
-    if (MediaRecorder.isTypeSupported(mime)) {
-      return mime;
-    }
-  }
-  return '';
-}
-
-function mimeToExtension(mimeType: string): string {
-  return mimeType.includes('mp4') ? 'mp4' : 'webm';
+function scheduleRevokeUrl(url: string | null | undefined, delayMs = 5000): void {
+  if (!url) return;
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, delayMs);
 }
 
 function isAudioUploadFile(file: File): boolean {
@@ -198,10 +184,10 @@ export function ReelStudio({
   const virtualStartMsRef = useRef<number>(0);
   const virtualElapsedRef = useRef<number>(0);
 
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const recordedChunksRef = useRef<BlobPart[]>([]);
-  const recordingMimeRef = useRef<string>('video/webm');
-  const isCancelledRef = useRef<boolean>(false);
+  const exportAbortRef = useRef<AbortController | null>(null);
+  const audioBlobRef = useRef<Blob | null>(null);
+  const pendingSeekSecRef = useRef<number | null>(null);
+  const prevIsActiveRef = useRef(isActive);
 
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [audioFileName, setAudioFileName] = useState<string | null>(null);
@@ -301,7 +287,10 @@ export function ReelStudio({
     onUpdatePrefs: updateMediaPrefs,
   });
 
-  const parsed = useMemo(() => parseSubtitles(draft.subtitleText), [draft.subtitleText]);
+  const parsed = useMemo(
+    () => parseSubtitles(draft.subtitleText, audioDuration > 0 ? audioDuration : undefined),
+    [draft.subtitleText, audioDuration]
+  );
   const { cues, skippedPunctuationCount } = parsed;
 
   const bursts = useMemo(
@@ -311,7 +300,6 @@ export function ReelStudio({
         draft.wordsPerChunk,
         draft.motionMode,
         draft.motionPreset,
-        undefined,
         audioDuration > 0 ? audioDuration : undefined
       ),
     [cues, draft.wordsPerChunk, draft.motionMode, draft.motionPreset, audioDuration]
@@ -324,7 +312,7 @@ export function ReelStudio({
 
   const cueEndDuration = useMemo(() => {
     if (cues.length === 0) return 0;
-    return cues[cues.length - 1].endSec + 0.6;
+    return cues[cues.length - 1].endSec;
   }, [cues]);
 
   const totalDuration = audioDuration > 0 ? audioDuration : cueEndDuration;
@@ -371,6 +359,8 @@ export function ReelStudio({
 
   const clearUploadedAudio = useCallback(() => {
     audioLoadIdRef.current += 1;
+    audioBlobRef.current = null;
+    pendingSeekSecRef.current = null;
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
@@ -378,7 +368,7 @@ export function ReelStudio({
       audioRef.current.load();
     }
     setAudioUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
+      scheduleRevokeUrl(prev, 500);
       return null;
     });
     setAudioFileName(null);
@@ -391,7 +381,7 @@ export function ReelStudio({
     virtualElapsedRef.current = 0;
     smoothLevelRef.current = 0;
     setExportedVideo((prev) => {
-      if (prev) URL.revokeObjectURL(prev.url);
+      scheduleRevokeUrl(prev?.url, 500);
       return null;
     });
   }, []);
@@ -406,7 +396,7 @@ export function ReelStudio({
       virtualElapsedRef.current = 0;
     }
     setExportedVideo((prev) => {
-      if (prev) URL.revokeObjectURL(prev.url);
+      scheduleRevokeUrl(prev?.url, 500);
       return null;
     });
   }, [audioUrl, updateField]);
@@ -414,9 +404,9 @@ export function ReelStudio({
   // Wipe in-memory media on 15-minute auto-cleanup / explicit Reset trigger
   useEffect(() => {
     if (resetToken === 0) return;
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      isCancelledRef.current = true;
-      mediaRecorderRef.current.stop();
+    if (exportAbortRef.current) {
+      exportAbortRef.current.abort();
+      exportAbortRef.current = null;
     }
     clearUploadedAudio();
     setSubtitleFileName(null);
@@ -444,9 +434,9 @@ export function ReelStudio({
 
   useEffect(() => {
     return () => {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        isCancelledRef.current = true;
-        mediaRecorderRef.current.stop();
+      if (exportAbortRef.current) {
+        exportAbortRef.current.abort();
+        exportAbortRef.current = null;
       }
       if (audioGraphRef.current) {
         void audioGraphRef.current.ctx.close();
@@ -512,19 +502,7 @@ export function ReelStudio({
     }
   }, []);
 
-  const finishRecording = useCallback((stopAudio = true) => {
-    const recorder = mediaRecorderRef.current;
-    if (recorder && recorder.state !== 'inactive') {
-      recorder.stop();
-    }
-    if (stopAudio && audioRef.current) {
-      audioRef.current.pause();
-    }
-    setIsPlaying(false);
-    setIsRecording(false);
-  }, []);
-
-  // Smooth requestAnimationFrame loop driving kinetic typography, media layer, & Web Audio mic wave
+  // Smooth requestAnimationFrame loop driving kinetic typography preview, media layer, & Web Audio mic wave
   useEffect(() => {
     let active = true;
     let lastUiUpdateMs = 0;
@@ -547,9 +525,15 @@ export function ReelStudio({
         logoPrefs: curLogoPrefs,
       } = stateRef.current;
 
-      // Throttle hidden idle redraws when user is on Card tab and not recording/playing
-      if (!isActiveRef.current && !curRecording && !curPlaying) {
-        if (nowMs - lastHiddenIdleDrawMs < 350) {
+      // Reset idle throttle immediately whenever user returns to the Reel tab
+      if (isActiveRef.current && !prevIsActiveRef.current) {
+        lastHiddenIdleDrawMs = 0;
+      }
+      prevIsActiveRef.current = isActiveRef.current;
+
+      // Skip redundant preview redraws when tab is hidden and idle (export runs on offscreen canvas)
+      if (!isActiveRef.current && !curPlaying) {
+        if (nowMs - lastHiddenIdleDrawMs < 400) {
           rafRef.current = window.requestAnimationFrame(tick);
           return;
         }
@@ -560,19 +544,17 @@ export function ReelStudio({
       const audioEl = audioRef.current;
 
       if (curAudioUrl && audioEl) {
-        rawTime = audioEl.ended ? curDuration : audioEl.currentTime;
+        if ((audioEl.seeking || audioEl.readyState < 1) && pendingSeekSecRef.current !== null) {
+          rawTime = pendingSeekSecRef.current;
+        } else {
+          rawTime = audioEl.ended ? curDuration : audioEl.currentTime;
+        }
       } else if (curPlaying) {
         rawTime = virtualElapsedRef.current + (nowMs - virtualStartMsRef.current) / 1000;
         if (rawTime >= curDuration) {
-          if (curRecording) {
-            rawTime = curDuration;
-            virtualElapsedRef.current = curDuration;
-            finishRecording(false);
-          } else {
-            virtualElapsedRef.current = 0;
-            virtualStartMsRef.current = nowMs;
-            rawTime = 0;
-          }
+          virtualElapsedRef.current = 0;
+          virtualStartMsRef.current = nowMs;
+          rawTime = 0;
         }
       } else {
         rawTime = virtualElapsedRef.current;
@@ -619,16 +601,9 @@ export function ReelStudio({
         });
       }
 
-      if (nowMs - lastUiUpdateMs > 40) {
+      if (nowMs - lastUiUpdateMs > 40 && !curRecording) {
         lastUiUpdateMs = nowMs;
         setCurrentTime(rawTime);
-        if (curRecording && curDuration > 0) {
-          const pct = Math.min(98, (rawTime / curDuration) * 100);
-          setRecordingProgress(pct);
-          setExportStatusLabel(
-            pct < 12 ? 'অডিও ও ফ্রেম সিঙ্ক হচ্ছে...' : 'রিল রেন্ডার হচ্ছে...'
-          );
-        }
       }
 
       rafRef.current = window.requestAnimationFrame(tick);
@@ -653,7 +628,7 @@ export function ReelStudio({
         window.cancelAnimationFrame(rafRef.current);
       }
     };
-  }, [finishRecording]);
+  }, []);
 
   const handleSelectAudioFile = useCallback(
     async (file: File) => {
@@ -664,6 +639,8 @@ export function ReelStudio({
       }
 
       const loadId = ++audioLoadIdRef.current;
+      audioBlobRef.current = file;
+      pendingSeekSecRef.current = null;
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current.currentTime = 0;
@@ -671,7 +648,7 @@ export function ReelStudio({
 
       const nextUrl = URL.createObjectURL(file);
       setAudioUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
+        scheduleRevokeUrl(prev, 500);
         return nextUrl;
       });
       setAudioFileName(file.name);
@@ -684,7 +661,7 @@ export function ReelStudio({
       virtualElapsedRef.current = 0;
       smoothLevelRef.current = 0;
       setExportedVideo((prev) => {
-        if (prev) URL.revokeObjectURL(prev.url);
+        scheduleRevokeUrl(prev?.url, 500);
         return null;
       });
 
@@ -692,10 +669,10 @@ export function ReelStudio({
         const metrics = await decodeAudioBlobWithWebAudio(file);
         if (audioLoadIdRef.current !== loadId) return;
         setWaveformPeaks(metrics.waveformPeaks);
-        setAudioDuration(metrics.durationSec);
+        setAudioDuration((prev) => (metrics.durationSec > 0 ? metrics.durationSec : prev));
         showFeedback(`Loaded audio · ${formatShortClock(metrics.durationMs)}`);
       } catch {
-        // Fallback: <audio onLoadedMetadata> still supplies exact duration for playback & export
+        // Fallback: <audio onLoadedMetadata / onDurationChange> still supplies exact duration for playback & export
         if (audioLoadIdRef.current !== loadId) return;
         setWaveformPeaks(FALLBACK_WAVEFORM_PEAKS);
         showFeedback(`Loaded ${file.name}`);
@@ -876,7 +853,10 @@ export function ReelStudio({
     if (isRecording) return;
     const clamped = Math.max(0, Math.min(totalDuration, nextSec));
     if (audioUrl && audioRef.current) {
-      audioRef.current.currentTime = clamped;
+      pendingSeekSecRef.current = clamped;
+      if (audioRef.current.readyState >= 1) {
+        audioRef.current.currentTime = clamped;
+      }
     } else {
       virtualElapsedRef.current = clamped;
       virtualStartMsRef.current = performance.now();
@@ -892,9 +872,9 @@ export function ReelStudio({
   };
 
   const handleStartRecording = useCallback(async () => {
-    if (isRecording || !canvasRef.current) return;
+    if (isRecording) return;
 
-    if (totalDuration <= 0 && !audioUrl && bursts.length === 0) {
+    if (totalDuration <= 0 && !audioBlobRef.current && bursts.length === 0) {
       setExportModalOpen(true);
       setExportPhase('error');
       setExportStatusLabel('অডিও বা সাবটাইটেল নেই');
@@ -903,106 +883,61 @@ export function ReelStudio({
       return;
     }
 
-    if (typeof MediaRecorder === 'undefined') {
-      setExportModalOpen(true);
-      setExportPhase('error');
-      setExportStatusLabel('এক্সপোর্ট ব্যর্থ হয়েছে');
-      setExportError('এই ব্রাউজারে ভিডিও রেকর্ডিং সমর্থিত নয়।');
-      showFeedback('Recording unsupported in this browser');
-      return;
+    if (audioRef.current) {
+      audioRef.current.pause();
     }
+    setIsPlaying(false);
+
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
 
     setExportDoneReady(false);
     setExportModalOpen(true);
     setExportPhase('exporting');
     setExportError(null);
     setExportedFileName(null);
-    setRecordingProgress(4);
-    setExportStatusLabel('অডিও ও ফ্রেম সিঙ্ক হচ্ছে...');
+    setRecordingProgress(2);
+    setExportStatusLabel('ফন্ট ও অডিও প্রস্তুত হচ্ছে...');
+    setIsRecording(true);
 
-    const activeFamily = getCanvasFontFamily(
-      draftRef.current.font,
-      stateRef.current.customAdorLoaded
-    );
-    const activeBaseWeight = draftRef.current.fontWeight === 'bold' ? 700 : 400;
-    const activePillWeight = draftRef.current.fontWeight === 'bold' ? 700 : 600;
-    await Promise.all([
-      waitForFontsReady(`${activeBaseWeight} ${draftRef.current.fontSize}px ${activeFamily}`),
-      waitForFontsReady(`${activePillWeight} ${draftRef.current.fontSize}px ${activeFamily}`),
-    ]);
-
-    if (media.mediaElement instanceof HTMLVideoElement) {
-      media.mediaElement.currentTime = 0;
-      void media.mediaElement.play().catch(() => {
-        // Ignore if autoplay blocked
-      });
-    }
-
-    const canvasStream = canvasRef.current.captureStream(30);
-    const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
-
-    if (audioUrl && audioRef.current) {
-      const graph = ensureAudioGraph();
-      if (graph) {
-        if (graph.ctx.state === 'suspended') {
-          await graph.ctx.resume();
-        }
-        const audioTracks = graph.destination.stream.getAudioTracks();
-        tracks.push(...audioTracks);
-      }
-    }
-
-    const combinedStream = new MediaStream(tracks);
-    const mimeType = pickSupportedVideoMimeType();
-    recordingMimeRef.current = mimeType || 'video/webm';
-    recordedChunksRef.current = [];
-    isCancelledRef.current = false;
-
-    let recorder: MediaRecorder;
     try {
-      recorder = mimeType
-        ? new MediaRecorder(combinedStream, {
-            mimeType,
-            videoBitsPerSecond: 5_000_000,
-          })
-        : new MediaRecorder(combinedStream);
-    } catch {
-      setExportPhase('error');
-      setExportStatusLabel('এক্সপোর্ট ব্যর্থ হয়েছে');
-      setExportError('ভিডিও রেকর্ডার চালু করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
-      showFeedback('Could not start video recorder');
-      return;
-    }
+      const result = await exportReelVideoDeterministic({
+        draft: draftRef.current,
+        bursts: stateRef.current.bursts,
+        totalDuration: stateRef.current.totalDuration,
+        audioBlob: audioBlobRef.current,
+        customAdorLoaded: stateRef.current.customAdorLoaded,
+        mediaElement: stateRef.current.mediaElement,
+        logoElement: stateRef.current.logoElement,
+        logoPrefs: stateRef.current.logoPrefs,
+        signal: controller.signal,
+        onProgress: (pct, label) => {
+          setRecordingProgress(pct);
+          setExportStatusLabel(label);
+        },
+      });
 
-    mediaRecorderRef.current = recorder;
-
-    recorder.ondataavailable = (event: BlobEvent) => {
-      if (event.data && event.data.size > 0) {
-        recordedChunksRef.current.push(event.data);
-      }
-    };
-
-    recorder.onstop = () => {
-      if (isCancelledRef.current) {
-        recordedChunksRef.current = [];
-        setExportModalOpen(false);
-        setRecordingProgress(0);
+      if (controller.signal.aborted || !result.blob || result.blob.size === 0) {
         return;
       }
 
-      setExportStatusLabel('ভিডিও ফাইল তৈরি হচ্ছে...');
-      setRecordingProgress(99);
-
-      const finalMime = recorder.mimeType || recordingMimeRef.current || 'video/webm';
-      const blob = new Blob(recordedChunksRef.current, { type: finalMime });
-      const extension = mimeToExtension(finalMime);
-      const url = URL.createObjectURL(blob);
       const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-      const fileName = `mbt-reel-${stamp}.${extension}`;
+      const fileName = `mbt-reel-${stamp}.${result.extension}`;
+      const nextUrl = URL.createObjectURL(result.blob);
+
+      // Start download BEFORE revoking any older preview URL or marking download done
+      downloadBlob(result.blob, fileName);
 
       setExportedVideo((prev) => {
-        if (prev) URL.revokeObjectURL(prev.url);
-        return { blob, url, mimeType: finalMime, extension };
+        if (prev?.url) {
+          scheduleRevokeUrl(prev.url, 5000);
+        }
+        return {
+          blob: result.blob,
+          url: nextUrl,
+          mimeType: result.mimeType,
+          extension: result.extension,
+        };
       });
       setExportedFileName(fileName);
       setRecordingProgress(100);
@@ -1011,49 +946,40 @@ export function ReelStudio({
       if (!isActiveRef.current || !exportModalOpenRef.current) {
         setExportDoneReady(true);
       }
-      downloadBlob(blob, fileName);
-      showFeedback(`Reel ready (${extension.toUpperCase()})`);
-    };
-
-    setExportedVideo((prev) => {
-      if (prev) URL.revokeObjectURL(prev.url);
-      return null;
-    });
-
-    setRecordingProgress(6);
-    setIsRecording(true);
-    recorder.start(250);
-
-    if (audioUrl && audioRef.current) {
-      audioRef.current.currentTime = 0;
-      setCurrentTime(0);
-      try {
-        await audioRef.current.play();
-        setIsPlaying(true);
-      } catch {
-        isCancelledRef.current = true;
-        finishRecording(true);
-        setExportModalOpen(true);
-        setExportPhase('error');
-        setExportStatusLabel('এক্সপোর্ট ব্যর্থ হয়েছে');
-        setExportError('রেকর্ডিংয়ের জন্য অডিও প্লে করা যায়নি। আবার চেষ্টা করুন।');
-        showFeedback('Unable to play audio for recording');
+      showFeedback(`Reel ready (${result.extension.toUpperCase()})`);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setExportModalOpen(false);
+        setRecordingProgress(0);
+        return;
       }
-    } else {
-      virtualElapsedRef.current = 0;
-      virtualStartMsRef.current = performance.now();
-      setCurrentTime(0);
-      setIsPlaying(true);
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'রিল এক্সপোর্ট করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।';
+      setExportModalOpen(true);
+      setExportPhase('error');
+      setExportStatusLabel('এক্সপোর্ট ব্যর্থ হয়েছে');
+      setExportError(msg);
+      showFeedback('Reel export failed');
+    } finally {
+      if (exportAbortRef.current === controller) {
+        exportAbortRef.current = null;
+      }
+      setIsRecording(false);
     }
-  }, [audioUrl, bursts.length, ensureAudioGraph, finishRecording, isRecording, media.mediaElement, showFeedback, totalDuration]);
+  }, [bursts.length, isRecording, showFeedback, totalDuration]);
 
   const handleCancelRecording = useCallback(() => {
-    isCancelledRef.current = true;
-    finishRecording(true);
+    if (exportAbortRef.current) {
+      exportAbortRef.current.abort();
+      exportAbortRef.current = null;
+    }
+    setIsRecording(false);
     setRecordingProgress(0);
     setExportModalOpen(false);
     showFeedback('Recording cancelled');
-  }, [finishRecording, showFeedback]);
+  }, [showFeedback]);
 
   const handleDownloadVideo = useCallback(() => {
     if (!exportedVideo) return;
@@ -1775,14 +1701,24 @@ export function ReelStudio({
         preload="auto"
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) setAudioDuration(d);
+          if (Number.isFinite(d) && d > 0) {
+            setAudioDuration(d);
+          }
+          if (pendingSeekSecRef.current !== null) {
+            e.currentTarget.currentTime = pendingSeekSecRef.current;
+          }
+        }}
+        onDurationChange={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) {
+            setAudioDuration(d);
+          }
+        }}
+        onSeeked={() => {
+          pendingSeekSecRef.current = null;
         }}
         onEnded={() => {
-          if (isRecording) {
-            finishRecording(false);
-          } else {
-            setIsPlaying(false);
-          }
+          setIsPlaying(false);
         }}
         className="hidden"
       />

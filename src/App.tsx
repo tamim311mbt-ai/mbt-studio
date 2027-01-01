@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Download, Loader2, RotateCcw, Settings, X } from 'lucide-react';
-import { ApiKeySettingsModal } from './components/ApiKeySettingsModal';
+import { CheckCircle2, Download, Loader2, RotateCcw, X } from 'lucide-react';
 import { CardStudio } from './components/CardStudio';
 import { ReelStudio } from './components/ReelStudio';
 import { useLogoAsset } from './hooks/useLogoAsset';
@@ -22,12 +21,10 @@ import {
   INACTIVITY_LIMIT_MS,
   isSessionExpired,
   loadCardDraft,
-  loadGeminiApiKey,
   loadLogoPrefs,
   loadVideoDraft,
   readLastActiveTimestamp,
   saveCardDraft,
-  saveGeminiApiKey,
   saveLogoPrefs,
   saveVideoDraft,
   touchLastActiveTimestamp,
@@ -86,8 +83,6 @@ export default function App() {
   const [videoDraft, setVideoDraft] = useState<VideoDraft>(initialRef.current.video);
   const [logoPrefs, setLogoPrefs] = useState<LogoPrefs>(initialRef.current.logo);
   const [customAdorLoaded, setCustomAdorLoaded] = useState(false);
-  const [savedApiKey, setSavedApiKey] = useState<string>(() => loadGeminiApiKey());
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [resetToken, setResetToken] = useState(0);
   const [draftStatus, setDraftStatus] = useState<'saved' | 'saving'>('saved');
   const [cleanupNotice, setCleanupNotice] = useState<string | null>(
@@ -216,7 +211,7 @@ export default function App() {
 
   /**
    * 15-minute auto-cleanup without lock screen: wipes cardDraft & videoDraft
-   * temporary drafts only. Persistent Dual Logos and Gemini API Key remain saved.
+   * temporary drafts only. Persistent Dual Logos remain saved.
    */
   const performAutoCleanup = useCallback(() => {
     cancelPendingSaves();
@@ -228,7 +223,7 @@ export default function App() {
     setVideoDraft({ ...DEFAULT_VIDEO_DRAFT });
     setDraftStatus('saved');
     setResetToken((prev) => prev + 1);
-    setCleanupNotice('Drafts cleared after 15 minutes of inactivity. Saved logos & API key kept.');
+    setCleanupNotice('Drafts cleared after 15 minutes of inactivity. Saved logos kept.');
   }, [cancelPendingSaves]);
 
   const checkExpiryAndCleanup = useCallback(() => {
@@ -360,16 +355,6 @@ export default function App() {
     return ok;
   }, []);
 
-  const handleSaveApiKey = useCallback((nextKey: string) => {
-    saveGeminiApiKey(nextKey);
-    setSavedApiKey(nextKey.trim());
-  }, []);
-
-  const handleRemoveApiKey = useCallback(() => {
-    saveGeminiApiKey('');
-    setSavedApiKey('');
-  }, []);
-
   const compactExportLabel = exportState.busy
     ? exportState.label
     : exportState.label.replace(/\s+(PNG|Reel)$/i, '');
@@ -455,24 +440,7 @@ export default function App() {
             <span className="tabular-nums">
               {draftStatus === 'saving' ? 'Saving…' : 'Saved'}
             </span>
-            <span aria-hidden="true" className="text-[#D97706]">·</span>
-            <span>{savedApiKey ? 'API Ready' : 'No API Key'}</span>
           </div>
-
-          <button
-            type="button"
-            onClick={() => setShowSettingsModal(true)}
-            aria-label="API Key Settings"
-            title={savedApiKey ? 'API Key Connected (click to manage)' : 'Connect Gemini API Key'}
-            className={`h-8 sm:h-9 px-2 sm:px-3 rounded-lg border inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] ${
-              savedApiKey
-                ? 'border-[#EAB308] bg-[#FEF9C3] text-[#1F2937] hover:bg-[#FEF08A]'
-                : 'border-[#B45309] bg-[#B45309]/10 text-[#92400E] hover:bg-[#B45309]/20'
-            }`}
-          >
-            <Settings className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden md:inline">{savedApiKey ? 'API' : 'Connect API'}</span>
-          </button>
 
           <button
             type="button"
@@ -620,14 +588,6 @@ export default function App() {
           />
         </div>
       </main>
-
-      <ApiKeySettingsModal
-        open={showSettingsModal}
-        savedApiKey={savedApiKey}
-        onSaveKey={handleSaveApiKey}
-        onRemoveKey={handleRemoveApiKey}
-        onClose={() => setShowSettingsModal(false)}
-      />
     </div>
   );
 }

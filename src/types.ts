@@ -22,17 +22,6 @@ export type MotionPreset =
 export type MotionMode = 'auto' | 'manual';
 export type EntryDirection = 'left' | 'right' | 'bottom' | 'scale';
 export type WordsPerChunk = 'auto' | 1 | 2 | 3 | 4 | 5 | 6;
-export type VoiceId = 'Charon' | 'Fenrir' | 'Orus' | 'Puck' | 'Kore' | 'Aoede';
-export type VoiceStyleChoice = 'documentary' | 'calm' | 'energetic';
-
-export interface VoiceLockConfig {
-  voiceId: VoiceId;
-  languageCode: 'bn-BD';
-  voiceStyle: VoiceStyleChoice;
-  speakingRate: number;
-  stylePrompt: string;
-  temperature: number;
-}
 
 export interface MediaTransformPrefs {
   mediaScale: number; // 0.25 to 3.0
@@ -166,28 +155,6 @@ export const MOTION_PRESET_OPTIONS: Array<{
   { value: 'driftExit', label: 'Drift Exit', description: 'Soft decelerated drift motion' },
 ];
 
-export const VOICE_OPTIONS: Array<{
-  id: VoiceId;
-  label: string;
-  tag: string;
-}> = [
-  { id: 'Charon', label: 'Charon', tag: 'Deep Male · Documentary' },
-  { id: 'Fenrir', label: 'Fenrir', tag: 'Bold Male · Resonant' },
-  { id: 'Orus', label: 'Orus', tag: 'Crisp Male · Analytical' },
-  { id: 'Puck', label: 'Puck', tag: 'Warm Male · Conversational' },
-  { id: 'Kore', label: 'Kore', tag: 'Calm Female · Narrator' },
-  { id: 'Aoede', label: 'Aoede', tag: 'Warm Female · Storytelling' },
-];
-
-export const VOICE_STYLE_OPTIONS: Array<{
-  id: VoiceStyleChoice;
-  label: string;
-}> = [
-  { id: 'documentary', label: 'Documentary' },
-  { id: 'calm', label: 'Calm' },
-  { id: 'energetic', label: 'Energetic' },
-];
-
 export const DEFAULT_MEDIA_PREFS: MediaTransformPrefs = {
   mediaScale: 1.0,
   mediaOffsetX: 0,
@@ -244,60 +211,6 @@ export const DEFAULT_VIDEO_DRAFT: VideoDraft = {
   ...DEFAULT_MEDIA_PREFS,
   ...DEFAULT_BACKGROUND_PREFS,
 };
-
-export interface AlignedWordTiming {
-  text: string;
-  startMs: number;
-  endMs: number;
-}
-
-export interface AlignedSubtitleCue {
-  index: number;
-  startMs: number;
-  endMs: number;
-  text: string;
-  words?: AlignedWordTiming[];
-}
-
-export interface StudioGenerationResponse {
-  audioBase64: string;
-  mimeType: string;
-  sampleRate: number;
-  channels: number;
-  durationMs: number;
-  waveformPeaks: number[];
-  cues: AlignedSubtitleCue[];
-  srt: string;
-  ttsModel: string;
-  captionModel: string;
-  voiceId?: VoiceId;
-}
-
-export type GenerationJobState = 'synthesizing' | 'aligning' | 'completed' | 'failed';
-
-export interface SynthesisJobResult {
-  audioBase64: string;
-  mimeType: string;
-  sampleRate: number;
-  channels: number;
-  ttsModel: string;
-}
-
-export interface AlignmentJobResult {
-  cues: AlignedSubtitleCue[];
-  srt: string;
-  captionModel: string;
-}
-
-export interface GenerationJobResponse {
-  jobId: string;
-  status: GenerationJobState;
-  progressMessage: string;
-  synthesis?: SynthesisJobResult;
-  alignment?: AlignmentJobResult;
-  result?: StudioGenerationResponse;
-  error?: string;
-}
 
 export interface BackgroundJobStatus {
   id: 'reel-export' | 'card-export';

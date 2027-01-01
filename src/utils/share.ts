@@ -2,17 +2,19 @@
  * Trigger a browser download for a Blob without opening popups.
  */
 export function downloadBlob(blob: Blob, filename: string): void {
+  if (!blob || blob.size === 0) return;
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = filename;
   anchor.rel = 'noopener';
+  anchor.style.display = 'none';
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);
   window.setTimeout(() => {
     URL.revokeObjectURL(url);
-  }, 1500);
+  }, 60_000);
 }
 
 export type ShareOutcome = 'shared' | 'downloaded' | 'cancelled';

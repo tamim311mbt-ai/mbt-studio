@@ -28,7 +28,6 @@ export const CARD_DRAFT_KEY = 'cardDraft';
 export const VIDEO_DRAFT_KEY = 'videoDraft';
 export const LOGO_PREFS_KEY = 'mbt_logo_prefs';
 export const LAST_ACTIVE_KEY = 'mbt_last_active_at';
-export const GEMINI_API_KEY_STORAGE_KEY = 'mbt_gemini_api_key';
 export const INACTIVITY_LIMIT_MS = 900_000; // 15 minutes
 
 const FONT_VALUES: ReadonlySet<string> = new Set<FontChoice>(['ador', 'hind']);
@@ -399,31 +398,9 @@ export function saveLogoPrefs(prefs: LogoPrefs): void {
   }
 }
 
-export function loadGeminiApiKey(): string {
-  try {
-    return (window.localStorage.getItem(GEMINI_API_KEY_STORAGE_KEY) ?? '').trim();
-  } catch {
-    return '';
-  }
-}
-
-export function saveGeminiApiKey(key: string): void {
-  try {
-    const trimmed = key.trim();
-    if (trimmed) {
-      window.localStorage.setItem(GEMINI_API_KEY_STORAGE_KEY, trimmed);
-    } else {
-      window.localStorage.removeItem(GEMINI_API_KEY_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage failures.
-  }
-}
-
 /**
  * 15-minute inactivity auto-cleanup removes temporary drafts only.
- * Persistent Dual Logos and the saved Gemini API Key remain safely stored
- * until the user explicitly clicks Remove/Clear.
+ * Persistent Dual Logos remain safely stored until the user explicitly removes them.
  */
 export function clearAllDrafts(): void {
   try {

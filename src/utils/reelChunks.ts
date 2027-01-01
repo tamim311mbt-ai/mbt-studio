@@ -1,5 +1,4 @@
 import type {
-  AlignedSubtitleCue,
   MotionMode,
   MotionPreset,
   SubtitleCue,
@@ -34,10 +33,6 @@ function filterSpeakableWords(words: TextSpan[]): TextSpan[] {
   return words.filter((word) => LETTER_OR_NUMBER_RE.test(word.text));
 }
 
-function normalizeTokenKey(text: string): string {
-  return text.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
-}
-
 /**
  * Compute spoken-duration weight using character length, Bengali conjuncts,
  * Bengali vowel signs, and trailing punctuation pause weights.
@@ -62,64 +57,14 @@ function estimateWordSpeechWeight(word: string): number {
 }
 
 /**
- * Build exact per-word start/end seconds inside a cue:
- * 1) Use real API word-level timestamps whenever alignedCue.words exists.
- * 2) Otherwise distribute [cueStart, cueEnd] strictly by Bengali conjunct/vowel + punctuation weights.
+ * Distribute [cueStart, cueEnd] across words strictly by Bengali conjunct/vowel + punctuation weights.
  */
 function resolveCueWordTimings(
   cleanWords: TextSpan[],
   cueStart: number,
-  cueEnd: number,
-  apiWords?: WordTiming[]
+  cueEnd: number
 ): WordTiming[] {
   const safeSpan = Math.max(0.02, cueEnd - cueStart);
-
-  if (apiWords && apiWords.length > 0) {
-    // Direct 1:1 count match or aligned fallback matching by token sequence
-    if (apiWords.length === cleanWords.length) {
-      let cursor = cueStart;
-      return cleanWords.map((w, idx) => {
-        const aw = apiWords[idx];
-        const startSec = Math.max(cursor, Math.min(cueEnd, aw.startSec));
-        const endSec = Math.max(startSec, Math.min(cueEnd, aw.endSec));
-        cursor = endSec;
-        return { text: w.text, startSec, endSec };
-      });
-    }
-
-    // Attempt sequential fuzzy token match inside the same cue
-    const matched: WordTiming[] = [];
-    let apiCursor = 0;
-    let timeCursor = cueStart;
-    let allMatched = true;
-
-    for (let i = 0; i < cleanWords.length; i += 1) {
-      const targetKey = normalizeTokenKey(cleanWords[i].text);
-      let foundIdx = -1;
-      for (let j = apiCursor; j < Math.min(apiWords.length, apiCursor + 3); j += 1) {
-        if (normalizeTokenKey(apiWords[j].text) === targetKey) {
-          foundIdx = j;
-          break;
-        }
-      }
-      if (foundIdx === -1) {
-        allMatched = false;
-        break;
-      }
-      const aw = apiWords[foundIdx];
-      const startSec = Math.max(timeCursor, Math.min(cueEnd, aw.startSec));
-      const endSec = Math.max(startSec, Math.min(cueEnd, aw.endSec));
-      matched.push({ text: cleanWords[i].text, startSec, endSec });
-      timeCursor = endSec;
-      apiCursor = foundIdx + 1;
-    }
-
-    if (allMatched && matched.length === cleanWords.length) {
-      return matched;
-    }
-  }
-
-  // Fallback: weighted distribution strictly bounded to [cueStart, cueEnd]
   const weights = cleanWords.map((w) => estimateWordSpeechWeight(w.text));
   const totalWeight = Math.max(1, weights.reduce((a, b) => a + b, 0));
 
@@ -134,41 +79,16 @@ function resolveCueWordTimings(
 }
 
 /**
- * Extract real API word-level timings mapped to cue indices (preserving exact API seconds).
- */
-function buildApiCueWordTimingsMap(
-  alignedCues: AlignedSubtitleCue[] | undefined,
-  maxDurationSec: number | undefined
-): WordTiming[][] {
-  if (!alignedCues || alignedCues.length === 0) return [];
-  const cap = maxDurationSec && maxDurationSec > 0 ? maxDurationSec : Number.POSITIVE_INFINITY;
-
-  return alignedCues.map((cue) => {
-    if (!cue.words || cue.words.length === 0) return [];
-    return cue.words
-      .map((w) => ({
-        text: w.text,
-        startSec: Math.max(0, Math.min(cap, w.startMs / 1000)),
-        endSec: Math.max(0, Math.min(cap, w.endMs / 1000)),
-      }))
-      .filter((w) => w.endSec > w.startSec);
-  });
-}
-
-/**
- * Slice parsed subtitle cues into strictly synchronized word bursts:
- * - Uses real API word timestamps first; falls back to Bengali conjunct/vowel + punctuation weights.
- * - Clamps strictly to decoded `actualAudioDurationSec` so no cue/word ever bleeds past the audio end.
- * - Splits chunks automatically on `wordsPerChunk`, punctuation pauses (`।`, `,`, `?`, `!`, `—`),
- *   or silences longer than `~350ms` so words never stretch across pauses.
- * - Assigns deterministic non-repeating motion presets & directions across consecutive bursts.
+ * Slice normalized subtitle cues into synchronized word bursts:
+ * - Distributes timing across Bengali conjuncts/vowels & punctuation cleanly inside [cueStart, cueEnd].
+ * - Clamps strictly to uploaded `actualAudioDurationSec` (or uses `startSec + 4` fallback if end missing).
+ * - Guarantees strictly chronological non-overlapping chunks across arbitrarily long audio files.
  */
 export function buildReelBursts(
   cues: SubtitleCue[],
   wordsPerChunk: WordsPerChunk,
   motionMode: MotionMode,
   manualPreset: MotionPreset,
-  alignedCues?: AlignedSubtitleCue[],
   actualAudioDurationSec?: number
 ): ReelBurstChunk[] {
   const hasRealAudioCap =
@@ -176,8 +96,6 @@ export function buildReelBursts(
     Number.isFinite(actualAudioDurationSec) &&
     actualAudioDurationSec > 0;
   const maxDur = hasRealAudioCap ? actualAudioDurationSec : Number.POSITIVE_INFINITY;
-
-  const apiWordsByCue = buildApiCueWordTimingsMap(alignedCues, hasRealAudioCap ? maxDur : undefined);
 
   const rawChunks: Array<{
     id: string;
@@ -196,20 +114,16 @@ export function buildReelBursts(
     const cleanWords = filterSpeakableWords(cue.words);
     if (cleanWords.length === 0) return;
 
-    const cueStart = Math.max(0, Math.min(maxDur, cue.startSec));
-    const fallbackEnd = hasRealAudioCap ? Math.min(maxDur, cueStart + 2.4) : cueStart + 2.4;
-    const rawEnd = cue.endSec > cueStart ? cue.endSec : fallbackEnd;
+    const cueStart = Math.max(0, Number(cue.startSec));
+    if (!Number.isFinite(cueStart) || cueStart >= maxDur - 0.01) return;
+
+    const fallbackEnd = hasRealAudioCap ? Math.min(maxDur, cueStart + 4.0) : cueStart + 4.0;
+    const rawEnd = Number.isFinite(cue.endSec) && cue.endSec > cueStart ? cue.endSec : fallbackEnd;
     const cueEnd = Math.min(maxDur, rawEnd);
     if (cueEnd <= cueStart + 0.01) return;
 
-    const wordTimings = resolveCueWordTimings(
-      cleanWords,
-      cueStart,
-      cueEnd,
-      apiWordsByCue[cueIdx]
-    );
+    const wordTimings = resolveCueWordTimings(cleanWords, cueStart, cueEnd);
 
-    // Determine grouping rules: split on wordsPerChunk, punctuation, or gaps > 350ms
     const groups: Array<{ words: TextSpan[]; timings: WordTiming[] }> = [];
     let currentWords: TextSpan[] = [];
     let currentTimings: WordTiming[] = [];
@@ -229,15 +143,12 @@ export function buildReelBursts(
       const prevTiming = currentTimings[currentTimings.length - 1];
       const prevWord = currentWords[currentWords.length - 1];
 
-      // Split if inter-word silence exceeds ~350ms
       if (prevTiming && timing.startSec - prevTiming.endSec > PAUSE_SPLIT_THRESHOLD_SEC) {
         flushGroup();
       }
-      // Split when reaching configured wordsPerChunk limit
       if (currentWords.length >= chunkLimit) {
         flushGroup();
       }
-      // Split after previous word if it carried strong pause punctuation
       if (prevWord) {
         const cleanPrev = prevWord.text.replace(/[==*]/g, '').trim();
         if (HARD_PUNCT_BREAK_RE.test(cleanPrev)) {
@@ -276,7 +187,8 @@ export function buildReelBursts(
     });
   });
 
-  // Guarantee zero overlap between consecutive bursts strictly
+  rawChunks.sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec);
+
   for (let i = 0; i < rawChunks.length - 1; i += 1) {
     if (rawChunks[i].endSec > rawChunks[i + 1].startSec) {
       const clampedEnd = rawChunks[i + 1].startSec;
@@ -301,16 +213,26 @@ export function buildReelBursts(
 }
 
 /**
- * Strict half-open active-chunk lookup: `chunk.startSec <= effectiveTime < chunk.endSec`.
- * Never shows upcoming words early and never lingers past `endSec` during silences/pauses.
+ * Fast O(log N) binary-search active-chunk lookup: `chunk.startSec <= effectiveTime < chunk.endSec`.
+ * Works reliably during long-audio seeks, scrubbing, and rapid playback.
  */
 export function findActiveBurst(
   bursts: ReelBurstChunk[],
   effectiveTime: number
 ): ReelBurstChunk | null {
-  for (let i = 0; i < bursts.length; i += 1) {
-    const burst = bursts[i];
-    if (effectiveTime >= burst.startSec && effectiveTime < burst.endSec) {
+  if (!Number.isFinite(effectiveTime) || bursts.length === 0) return null;
+
+  let lo = 0;
+  let hi = bursts.length - 1;
+
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const burst = bursts[mid];
+    if (effectiveTime < burst.startSec) {
+      hi = mid - 1;
+    } else if (effectiveTime >= burst.endSec) {
+      lo = mid + 1;
+    } else {
       return burst;
     }
   }
