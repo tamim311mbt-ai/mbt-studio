@@ -133,7 +133,7 @@ export function HighlightWordBar({
       </div>
 
       <div
-        className="flex flex-wrap gap-1.5 max-h-[150px] overflow-y-auto pr-0.5 select-none"
+        className="flex flex-wrap gap-x-1.5 gap-y-2.5 max-h-[176px] overflow-y-auto px-0.5 py-2 select-none"
         role="group"
         aria-label="Word highlight selector"
       >
@@ -149,7 +149,7 @@ export function HighlightWordBar({
               backgroundColor: chip.highlighted ? highlightColor : undefined,
             }}
             aria-pressed={chip.highlighted}
-            className={`px-2.5 py-1 rounded-lg text-[14px] leading-snug transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] ${
+            className={`px-2.5 py-1.5 rounded-lg text-[14px] leading-[1.58] overflow-visible [box-decoration-break:clone] [-webkit-box-decoration-break:clone] transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] ${
               chip.highlighted
                 ? 'text-white font-semibold shadow-xs'
                 : 'border border-[#FDE047] bg-white text-[#1F2937] hover:bg-[#FEF9C3]'

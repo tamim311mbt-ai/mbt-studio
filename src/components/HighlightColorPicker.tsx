@@ -25,7 +25,7 @@ export function HighlightColorPicker({ value, onChange }: HighlightColorPickerPr
 
   return (
     <div className="space-y-2.5">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 py-0.5 overflow-visible">
         <span className="text-sm font-semibold text-[#1F2937]">Highlight Pill</span>
         <span
           className="text-xs font-medium highlight-pill transition-colors"

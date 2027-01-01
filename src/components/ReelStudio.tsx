@@ -1353,7 +1353,7 @@ export function ReelStudio({
           fontFamily,
           fontWeight: draft.fontWeight === 'bold' ? 700 : 400,
         }}
-        className="w-full rounded-xl border border-[#FDE047] bg-white px-3.5 py-2.5 text-[13px] leading-relaxed text-[#1F2937] placeholder:text-slate-400 focus:outline-none focus:border-[#EAB308] focus:ring-2 focus:ring-[#EAB308]/30 resize-y"
+        className="w-full rounded-xl border border-[#FDE047] bg-white px-3.5 py-3 text-[13px] leading-[1.68] text-[#1F2937] placeholder:text-slate-400 focus:outline-none focus:border-[#EAB308] focus:ring-2 focus:ring-[#EAB308]/30 resize-y"
       />
 
       <div className="flex items-center justify-between gap-2 text-[11px] text-[#4B5563] font-mono tabular-nums">

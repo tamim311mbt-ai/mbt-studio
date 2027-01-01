@@ -16,7 +16,11 @@ import {
 } from './mediaLayer';
 import { computeWordMotionTransform } from './motionEngine';
 import { findActiveBurst, type ReelBurstChunk } from './reelChunks';
-import { drawRoundedRectPath } from './textParser';
+import {
+  drawRoundedRectPath,
+  measureBanglaPillMetrics,
+  type PillMetrics,
+} from './textParser';
 
 let lastReelLumKey = '';
 let lastReelLumReport: LuminanceReport | null = null;
@@ -54,22 +58,6 @@ function getCachedReelLuminance(
 
 export const REEL_WIDTH = 1080;
 export const REEL_HEIGHT = 1920;
-
-interface PillMetrics {
-  padX: number;
-  height: number;
-  radius: number;
-  gap: number;
-}
-
-function getPillMetrics(fontSize: number): PillMetrics {
-  return {
-    padX: fontSize * 0.26,
-    height: fontSize * 1.24,
-    radius: fontSize * 0.22,
-    gap: fontSize * 0.16,
-  };
-}
 
 interface CueWordLayout {
   text: string;
@@ -160,9 +148,9 @@ function layoutWordsWithIsolatedPills(
     lines.push({ items: currentLine, width: computeLineWidth(currentLine) });
   }
 
-  const lineStep = fontSize * 1.62;
-  const totalHeight = lines.length > 0 ? (lines.length - 1) * lineStep : 0;
-  const startY = centerY - totalHeight / 2;
+  const lineStep = Math.max(fontSize * 1.66, pill.height + fontSize * 0.16);
+  const blockHeight = lines.length > 0 ? (lines.length - 1) * lineStep + pill.height : 0;
+  const startY = centerY - blockHeight / 2 + pill.topExtent;
 
   const placed: CueWordLayout[] = [];
   lines.forEach((line, lineIdx) => {
@@ -433,8 +421,20 @@ export function drawReelFrame({
     const burstScaleBoost =
       activeBurst.words.length <= 1 ? 1.24 : activeBurst.words.length === 2 ? 1.12 : 1.0;
 
+    const highlightedSamples = activeBurst.words
+      .filter((w) => w.highlighted)
+      .map((w) => w.text.trim())
+      .filter(Boolean);
+
     let fontSize = Math.min(112, draft.fontSize * burstScaleBoost);
-    let pill = getPillMetrics(fontSize);
+    let pill = measureBanglaPillMetrics(
+      ctx,
+      fontSize,
+      fontFamily,
+      pillWeight,
+      'reel',
+      highlightedSamples
+    );
     let layout = layoutWordsWithIsolatedPills(
       ctx,
       activeBurst.words,
@@ -447,13 +447,20 @@ export function drawReelFrame({
       pillWeight
     );
 
-    const maxLineSpan = 600;
+    const maxBlockHeight = 680;
     for (let attempt = 0; attempt < 8 && layout.length > 0; attempt += 1) {
-      const minY = layout[0].y;
-      const maxY = layout[layout.length - 1].y;
-      if (maxY - minY <= maxLineSpan || fontSize <= 38) break;
+      const topEdge = layout[0].y - pill.topExtent;
+      const bottomEdge = layout[layout.length - 1].y + pill.bottomExtent;
+      if (bottomEdge - topEdge <= maxBlockHeight || fontSize <= 38) break;
       fontSize *= 0.92;
-      pill = getPillMetrics(fontSize);
+      pill = measureBanglaPillMetrics(
+        ctx,
+        fontSize,
+        fontFamily,
+        pillWeight,
+        'reel',
+        highlightedSamples
+      );
       layout = layoutWordsWithIsolatedPills(
         ctx,
         activeBurst.words,
@@ -497,11 +504,11 @@ export function drawReelFrame({
 
       ctx.save();
 
-      // Razor-clipped baseline mask (`maskSlideUp`)
+      // Razor-clipped baseline mask (`maskSlideUp`) preserving full upper/lower Bangla diacritics
       if (motion.clipMaskBottomRatio !== null) {
         const clipPadX = Math.max(28, fontSize * 0.5);
-        const clipH = pill.height + fontSize * 0.36;
-        const clipTop = anchorY - clipH / 2 - fontSize * 0.06;
+        const clipTop = anchorY - pill.topExtent - fontSize * 0.16;
+        const clipH = pill.height + fontSize * 0.34;
         ctx.beginPath();
         ctx.rect(anchorX - boxWidth / 2 - clipPadX, clipTop, boxWidth + clipPadX * 2, clipH);
         ctx.clip();
@@ -533,7 +540,7 @@ export function drawReelFrame({
         drawRoundedRectPath(
           ctx,
           -word.pillWidth / 2,
-          -pill.height / 2,
+          -pill.topExtent,
           word.pillWidth,
           pill.height,
           pill.radius
@@ -545,7 +552,7 @@ export function drawReelFrame({
         ctx.font = `${pillWeight} ${fontSize}px ${fontFamily}`;
         ctx.fillStyle = contrast.highlightText;
         ctx.textAlign = 'center';
-        ctx.fillText(word.text, 0, fontSize * 0.01);
+        ctx.fillText(word.text, 0, 0);
       } else {
         if (contrast.textShadowColor) {
           ctx.shadowColor = contrast.textShadowColor;
@@ -570,7 +577,7 @@ export function drawReelFrame({
     ctx.fillStyle = contrast.mutedTextColor;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('Generate voiceover to preview', REEL_WIDTH / 2, textCenterY);
+    ctx.fillText('Upload audio & subtitles to preview', REEL_WIDTH / 2, textCenterY);
     ctx.restore();
   }
 

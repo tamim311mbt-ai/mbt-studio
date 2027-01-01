@@ -589,7 +589,7 @@ export function CardStudio({
           fontFamily: cardFontFamily,
           fontWeight: draft.fontWeight === 'bold' ? 700 : 400,
         }}
-        className="w-full rounded-xl border border-[#FDE047] bg-white px-3.5 py-2.5 text-[15px] leading-relaxed text-[#1F2937] placeholder:text-slate-400 focus:outline-none focus:border-[#EAB308] focus:ring-2 focus:ring-[#EAB308]/30 resize-y"
+        className="w-full rounded-xl border border-[#FDE047] bg-white px-3.5 py-3 text-[15px] leading-[1.68] text-[#1F2937] placeholder:text-slate-400 focus:outline-none focus:border-[#EAB308] focus:ring-2 focus:ring-[#EAB308]/30 resize-y"
       />
       <p className="text-[11px] text-[#713F12]/80">
         Select words and click Highlight, or wrap with <span className="font-mono">==word==</span>.
@@ -776,10 +776,10 @@ export function CardStudio({
           <input
             id="card-line-height"
             type="range"
-            min={1.48}
+            min={1.52}
             max={2.0}
             step={0.04}
-            value={Math.max(1.48, draft.lineHeight)}
+            value={Math.max(1.52, draft.lineHeight)}
             onChange={(e) => updateField('lineHeight', Number(e.target.value))}
             className="studio-slider"
           />

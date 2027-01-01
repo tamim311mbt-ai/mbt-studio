@@ -16,28 +16,14 @@ import {
 } from './mediaLayer';
 import {
   drawRoundedRectPath,
+  measureBanglaPillMetrics,
   parseHighlightSpans,
   tokenizeSpans,
+  type PillMetrics,
   type WordToken,
 } from './textParser';
 
 export const CARD_EXPORT_SIZE = 2048;
-
-interface PillMetrics {
-  padX: number;
-  height: number;
-  radius: number;
-  gap: number;
-}
-
-function getPillMetrics(fontSize: number): PillMetrics {
-  return {
-    padX: fontSize * 0.25,
-    height: fontSize * 1.24,
-    radius: fontSize * 0.22,
-    gap: fontSize * 0.14,
-  };
-}
 
 interface MeasuredToken extends WordToken {
   textWidth: number;
@@ -293,15 +279,19 @@ export function drawCardToCanvas(
 
   let fontSize = draft.fontSize * scale;
   const minFontSize = 24 * scale;
-  const effectiveLineHeightMult = Math.max(1.48, draft.lineHeight);
+  const effectiveLineHeightMult = Math.max(1.52, draft.lineHeight);
+  const highlightedSamples = parseHighlightSpans(draft.text)
+    .filter((span) => span.highlighted)
+    .map((span) => span.text.trim())
+    .filter(Boolean);
 
   let allLines: MeasuredLine[] = [];
-  let pill = getPillMetrics(fontSize);
-  let lineStep = fontSize * effectiveLineHeightMult;
+  let pill = measureBanglaPillMetrics(ctx, fontSize, fontFamily, pillWeight, 'card', highlightedSamples);
+  let lineStep = Math.max(fontSize * effectiveLineHeightMult, pill.height + fontSize * 0.14);
   let totalHeight = 0;
 
   for (let attempt = 0; attempt < 24; attempt += 1) {
-    pill = getPillMetrics(fontSize);
+    pill = measureBanglaPillMetrics(ctx, fontSize, fontFamily, pillWeight, 'card', highlightedSamples);
     allLines = [];
     const paragraphs = draft.text.replace(/\r\n?/g, '\n').split('\n');
     for (const para of paragraphs) {
@@ -318,7 +308,7 @@ export function drawCardToCanvas(
       allLines.push(...wrapped);
     }
 
-    lineStep = fontSize * effectiveLineHeightMult;
+    lineStep = Math.max(fontSize * effectiveLineHeightMult, pill.height + fontSize * 0.14);
     totalHeight = allLines.length > 0 ? (allLines.length - 1) * lineStep + pill.height : 0;
 
     if (totalHeight <= maxHeight || fontSize <= minFontSize) {
@@ -346,7 +336,7 @@ export function drawCardToCanvas(
       blockTop = Math.max(minTopY, maxBottomY - contentHeight);
     }
 
-    const startCenterY = blockTop + pill.height / 2;
+    const startCenterY = blockTop + pill.topExtent;
 
     ctx.textBaseline = 'middle';
 
@@ -366,7 +356,7 @@ export function drawCardToCanvas(
           const leftGap = idx === 0 ? 0 : pill.gap;
           const rightGap = idx === line.tokens.length - 1 ? 0 : pill.gap;
           const pillX = cursorX + leftGap;
-          const pillY = centerY - pill.height / 2;
+          const pillY = centerY - pill.topExtent;
 
           // Discrete isolated rounded pill box with auto-contrast background
           ctx.save();
@@ -380,11 +370,11 @@ export function drawCardToCanvas(
           ctx.fill();
           ctx.restore();
 
-          // Centered high-contrast text strictly inside its own pill
+          // Centered high-contrast text aligned on exact shared line centerY
           ctx.font = `${pillWeight} ${fontSize}px ${fontFamily}`;
           ctx.fillStyle = contrast.highlightText;
           ctx.textAlign = 'center';
-          ctx.fillText(token.text, pillX + token.pillWidth / 2, centerY + fontSize * 0.01);
+          ctx.fillText(token.text, pillX + token.pillWidth / 2, centerY);
 
           cursorX += leftGap + token.pillWidth + rightGap;
         } else {

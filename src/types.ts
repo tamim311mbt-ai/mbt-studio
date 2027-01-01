@@ -62,7 +62,7 @@ export interface CardDraft extends MediaTransformPrefs, BackgroundPrefs {
   font: FontChoice;
   fontWeight: FontWeightChoice;
   fontSize: number; // Logical px on 2048x2048 canvas (44 - 144)
-  lineHeight: number; // Multiplier (1.48 - 2.0)
+  lineHeight: number; // Multiplier (1.52 - 2.0)
   align: AlignChoice;
   surface: SurfaceChoice;
   padding: number; // Logical px on 2048x2048 canvas (96 - 340)
@@ -216,7 +216,7 @@ export const DEFAULT_CARD_DRAFT: CardDraft = {
   font: 'ador',
   fontWeight: 'regular',
   fontSize: 82,
-  lineHeight: 1.56,
+  lineHeight: 1.6,
   align: 'center',
   surface: 'soft',
   padding: 192,

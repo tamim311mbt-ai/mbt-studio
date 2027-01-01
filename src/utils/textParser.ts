@@ -199,3 +199,70 @@ export function drawRoundedRectPath(
   ctx.quadraticCurveTo(x, y, x + r, y);
   ctx.closePath();
 }
+
+export interface PillMetrics {
+  padX: number;
+  topExtent: number;
+  bottomExtent: number;
+  height: number;
+  radius: number;
+  gap: number;
+}
+
+const BANGLA_PILL_PROBE = 'নীরবে কী সূর্য ভূমি গৃহ ঐক্য দৌড় চাঁদ Agy';
+
+/**
+ * Measure asymmetric vertical pill bounds calibrated for Bangla vowel diacritics
+ * (`ি`, `ী`, `ৈ`, `ৌ`, `ঁ`, `ু`, `ূ`, `ৃ`) while keeping `textBaseline = 'middle'` aligned
+ * with adjacent non-highlighted words on the same row.
+ */
+export function measureBanglaPillMetrics(
+  ctx: CanvasRenderingContext2D | null,
+  fontSize: number,
+  fontFamily: string,
+  pillWeight: 600 | 700,
+  variant: 'card' | 'reel',
+  sampleTexts?: string[]
+): PillMetrics {
+  let maxAscent = fontSize * 0.76;
+  let maxDescent = fontSize * 0.46;
+
+  if (ctx) {
+    ctx.save();
+    ctx.font = `${pillWeight} ${fontSize}px ${fontFamily}`;
+    ctx.textBaseline = 'middle';
+
+    const probes =
+      sampleTexts && sampleTexts.length > 0
+        ? [BANGLA_PILL_PROBE, ...sampleTexts.filter(Boolean).slice(0, 16)]
+        : [BANGLA_PILL_PROBE];
+
+    for (const sample of probes) {
+      const m = ctx.measureText(sample);
+      const a = m.actualBoundingBoxAscent;
+      const d = m.actualBoundingBoxDescent;
+      if (Number.isFinite(a) && a > 0) {
+        maxAscent = Math.max(maxAscent, Math.min(fontSize * 1.05, a));
+      }
+      if (Number.isFinite(d) && d > 0) {
+        maxDescent = Math.max(maxDescent, Math.min(fontSize * 0.72, d));
+      }
+    }
+    ctx.restore();
+  }
+
+  const padTop = fontSize * 0.22;
+  const padBottom = fontSize * 0.18;
+  const topExtent = maxAscent + padTop;
+  const bottomExtent = maxDescent + padBottom;
+
+  return {
+    padX: fontSize * (variant === 'reel' ? 0.28 : 0.26),
+    topExtent,
+    bottomExtent,
+    height: topExtent + bottomExtent,
+    radius: fontSize * 0.24,
+    gap: fontSize * (variant === 'reel' ? 0.16 : 0.14),
+  };
+}
+
